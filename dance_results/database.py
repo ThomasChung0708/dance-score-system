@@ -10,6 +10,7 @@ from typing import Any
 from .models import Diagnostic, ParsedFile, ScanReport, SongEntry
 from .migrations import SCHEMA_VERSION, migrate_v1
 from .migrations_v11 import migrate_v10
+from .migrations_v12 import migrate_v11
 from .migrations_v3 import migrate_v2
 from .migrations_v4 import migrate_v3
 from .migrations_v5 import migrate_v4
@@ -18,6 +19,7 @@ from .migrations_v7 import migrate_v6
 from .migrations_v8 import migrate_v7
 from .migrations_v9 import migrate_v8
 from .migrations_v10 import migrate_v9
+from .sqlite_safety import BUSY_TIMEOUT_MS, open_readonly_connection
 
 APPLICATION_ID = 0x44414E43
 
@@ -127,6 +129,13 @@ def folder_is_covered(folder: Path, scopes: list[Path], root: Path) -> bool:
     return False
 
 
+def _is_file_backed(connection: sqlite3.Connection) -> bool:
+    for row in connection.execute("PRAGMA database_list").fetchall():
+        if row[1] == "main":
+            return bool(row[2])
+    return False
+
+
 class LibraryDatabase:
     def __init__(self, path: Path, protected_roots: list[Path] | None = None, *, read_only: bool = False):
         self.path = path.expanduser().resolve()
@@ -137,10 +146,11 @@ class LibraryDatabase:
         if read_only:
             if not self.path.is_file():
                 raise ValueError("尚未建立歌曲資料庫，請先掃描匯入一次。")
-            self.connection = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=10)
+            self.connection = open_readonly_connection(self.path, timeout=10.0)
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.connection = sqlite3.connect(self.path, timeout=10)
+            self.connection = sqlite3.connect(self.path, timeout=10.0)
+            self.connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         self.connection.row_factory = sqlite3.Row
         self.migration_result = None
         self.migration_results = []
@@ -156,7 +166,7 @@ class LibraryDatabase:
                     f"\nPRAGMA application_id={APPLICATION_ID};\nPRAGMA user_version=1;\nCOMMIT;"
                 )
                 version, app_id = 1, APPLICATION_ID
-            if app_id != APPLICATION_ID or version not in (1,2,3,4,5,6,7,8,9,10,SCHEMA_VERSION):
+            if app_id != APPLICATION_ID or version not in (1,2,3,4,5,6,7,8,9,10,11,SCHEMA_VERSION):
                 raise ValueError("資料庫不是本程式的支援版本，未覆寫或自動重建。")
             if version != SCHEMA_VERSION and read_only:
                 raise ValueError(f"資料庫需要 schema {version}→{SCHEMA_VERSION} migration；請先以一般掃描入口執行，程式會先備份。唯讀入口未修改資料。")
@@ -188,6 +198,12 @@ class LibraryDatabase:
                 version = 10
             if version == 10:
                 self.migration_results.append(migrate_v10(self.connection,self.path,new_database=new_database))
+                version = 11
+            if version == 11:
+                self.migration_results.append(migrate_v11(self.connection,self.path,new_database=new_database))
+                version = 12
+            if not read_only and _is_file_backed(self.connection):
+                self.connection.execute("PRAGMA journal_mode=WAL")
             self.migration_result = self.migration_results[-1] if self.migration_results else None
         except BaseException:
             self.connection.close()

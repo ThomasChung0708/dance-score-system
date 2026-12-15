@@ -1,8 +1,8 @@
-# SQLite Schema 11 資料模型
+# SQLite Schema 12 資料模型
 
-應用版本 `0.15.2`，SQLite `PRAGMA user_version = 11`（`SCHEMA_VERSION = 11`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。
+應用版本 `0.15.2`，SQLite `PRAGMA user_version = 12`（`SCHEMA_VERSION = 12`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。檔案型可寫連線啟用 `PRAGMA journal_mode = WAL` 與 `PRAGMA busy_timeout = 10000`；唯讀連線透過 `open_readonly_connection` 開啟 `mode=ro`、`PRAGMA busy_timeout = 10000` 與 `PRAGMA query_only = ON`。
 
-Schema 11 包含 13 張資料表、1 個 view（`difficulty_bests`）、7 個明確索引與 8 個觸發器。執行下列命令可重新從 `LibraryDatabase` 列出目前 schema 物件：
+Schema 12 包含 13 張資料表、1 個 view（`difficulty_bests`）、8 個明確索引與 8 個觸發器。執行下列命令可重新從 `LibraryDatabase` 列出目前 schema 物件：
 
 ```powershell
 @'
@@ -14,6 +14,8 @@ with tempfile.TemporaryDirectory() as tmp:
 	with LibraryDatabase(Path(tmp) / 'schema.sqlite3') as lib:
 		c = lib.connection
 		print('user_version:', c.execute('PRAGMA user_version').fetchone()[0])
+		print('journal_mode:', c.execute('PRAGMA journal_mode').fetchone()[0])
+		print('busy_timeout:', c.execute('PRAGMA busy_timeout').fetchone()[0])
 		for kind in ('table', 'view', 'index', 'trigger'):
 			rows = c.execute(
 				"SELECT name, tbl_name FROM sqlite_master WHERE type=? AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -99,7 +101,7 @@ erDiagram
 |---|---|---|
 | `schema_migrations` | `version`, `applied_at`, `backup_path`, `audit_json` | 每個已套用版本保存一列，記錄備份路徑與遷移前後逐表雜湊稽核結果。 |
 
-## 索引一覽（7 個）
+## 索引一覽（8 個）
 
 | 索引名稱 | 資料表 | 欄位與條件 |
 |---|---|---|
@@ -107,6 +109,7 @@ erDiagram
 | `sources_song_index` | `song_sources` | `(song_id)` |
 | `scan_runs_root_index` | `scan_runs` | `(root_id, scan_id)` |
 | `records_difficulty_index` | `play_records` | `(difficulty_id)` |
+| `records_song_index` | `play_records` | `(song_id)` |
 | `aliases_song_index` | `song_title_aliases` | `(song_id)` |
 | `records_review_unique` | `play_records` | `UNIQUE (review_id) WHERE review_id IS NOT NULL` |
 | `records_played_at_index` | `play_records` | `(played_at DESC, record_id DESC)` |
@@ -137,16 +140,16 @@ erDiagram
 
 ## 計分制度與遊戲資料夾同步
 
-- 遊戲資料夾模式由 `dance_results/game_sync.py` 讀取 `song_table.csv`、`external_song_cache.json` 與所選角色的 `results.jsonl`。每行成績以 SHA-256 去重，使用 `confirmation_method = 'verified_auto'` 寫入 `play_sessions` 與 `play_records`，經過完整的 Schema 11 觸發器與不可變保護。
+- 遊戲資料夾模式由 `dance_results/game_sync.py` 讀取 `song_table.csv`、`external_song_cache.json` 與所選角色的 `results.jsonl`。每行成績以 SHA-256 去重，使用 `confirmation_method = 'verified_auto'` 寫入 `play_sessions` 與 `play_records`，經過完整的 Schema 12 觸發器與不可變保護。
 - `custom-judged-v1` 在正常完成時以 `judged_total = perfect + cool + bad + miss` 計算自訂 `max_score = 2 * judged_total`，並以 `ex_score = 2 * perfect + cool` 計分。`FAILED` 不以部分判定推算完整 MAX。
-- 同一批次有新成績匯入前會建立並驗證 `data/backups/library.pre-game-sync.*.sqlite3` 備份。正式提交前會建立 `pre-submit` 備份。兩類備份皆自動保留最新 10 份。
+- 同一批次有新成績匯入前會建立並驗證 `data/backups/library.pre-game-sync.*.sqlite3` 備份。正式提交前會建立 `pre-submit` 備份。備份檔案使用 `PRAGMA journal_mode = DELETE` 保持單檔快照，兩類備份皆自動保留最新 10 份。
 
-## Migration 歷程（Schema 1 至 11）
+## Migration 歷程（Schema 1 至 12）
 
-新建立的空資料庫在 `LibraryDatabase.__init__` 中從 Schema 1 依序套用全部遷移至 Schema 11。既有資料庫開啟時會依序逐版升級，每一步皆在獨立交易內執行：
+新建立的空資料庫在 `LibraryDatabase.__init__` 中從 Schema 1 依序套用全部遷移至 Schema 12，完成後對檔案型可寫資料庫啟用 `PRAGMA journal_mode = WAL`。既有資料庫開啟時會依序逐版升級，每一步皆在獨立交易內執行：
 
 1. 檢查 `PRAGMA application_id`、`PRAGMA user_version`、`PRAGMA quick_check` 與 `PRAGMA foreign_key_check`。不支援的版本立即停止，不覆寫或重建。
-2. 執行 `BEGIN IMMEDIATE` 鎖定寫入，並從獨立唯讀連線以 SQLite backup API 建立並驗證備份。
+2. 執行 `BEGIN IMMEDIATE` 鎖定寫入，並從獨立唯讀連線（`open_readonly_connection`）以 SQLite backup API 建立並驗證備份。
 3. 執行 DDL 與資料遷移，以遷移前後逐表資料雜湊稽核確認既有 ID 與歷史資料未遭意外修改。
 4. 完整性檢查通過後寫入 `schema_migrations` 與新的 `PRAGMA user_version` 並提交。任何錯誤（包含中斷）一律回滾。唯讀開啟（`read_only=True`）遇到舊版 schema 時只報錯提示，不執行遷移。
 
@@ -162,6 +165,7 @@ erDiagram
 | `8 -> 9` | `pre-v9` | 加入 `custom-judged-v1` 自訂 MAX 驗證與跨場次判定總數衝突保護，依計分制度隔離最佳排名。 |
 | `9 -> 10` | `pre-v10-independent-bests` | 改寫 `difficulty_bests` 使最高 EX 與最佳燈號完全獨立，允許具備完整 EX 證據的 `FAILED` 刷新 EX。 |
 | `10 -> 11` | `pre-v11-song-results` | 重建 `play_records` 新增可空外鍵 `song_id`，放寬 `CHECK` 允許無目錄譜面的自製曲確認成績，並更新正式驗證觸發器與 `difficulty_bests`。 |
+| `11 -> 12` | `pre-v12-song-index` | 新增 `play_records(song_id)` 索引 `records_song_index`，並以明確的權威 SQL 重建 `difficulty_bests` view 與 `formal_record_valid_*` 觸發器（規則與 Schema 11 一致）。 |
 
 ## 編碼與重掃交易規則
 

@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
-SCHEMA_VERSION = 11
+from .sqlite_safety import BUSY_TIMEOUT_MS, open_readonly_connection
+
+SCHEMA_VERSION = 12
 
 V2_SQL = """
 ALTER TABLE charts RENAME TO game_difficulties;
@@ -168,9 +170,11 @@ def migrate_v1(db: sqlite3.Connection, path: Path, *, new_database: bool = False
             backup_path = backup_dir / f'{path.stem}.pre-v2.{stamp}.{uuid4().hex[:8]}.sqlite3'
             # The reserved write lock above blocks other writers while this separate
             # read connection creates a consistent, pre-migration SQLite backup.
-            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
-                with closing(sqlite3.connect(backup_path)) as backup:
+            with closing(open_readonly_connection(path)) as source:
+                with closing(sqlite3.connect(backup_path, timeout=10.0)) as backup:
+                    backup.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_MS}')
                     source.backup(backup)
+                    backup.execute('PRAGMA journal_mode=DELETE')
                     if identity_audit(backup) != before or backup.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                         raise ValueError('Migration 備份驗證失敗，未修改資料庫。')
         execute_statements(db, V2_SQL)

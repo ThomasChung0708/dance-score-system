@@ -2,7 +2,7 @@
 
 # 熱舞 Online 個人成績表と成長の記録
 
-バージョン `0.15.2`、データベースは SQLite Schema 11（13 テーブル、`difficulty_bests` ビュー、7 インデックス、8 トリガー）です。
+バージョン `0.15.2`、データベースは SQLite Schema 12（13 テーブル、`difficulty_bests` ビュー、8 インデックス、8 トリガー、WAL モード有効）です。
 
 初めてセットアップする場合は、[ユーザーガイド](docs/USER_GUIDE.md)または[友人向けインストール・使用手順](docs/FRIEND_SETUP.md)をご覧ください。
 
@@ -96,7 +96,7 @@ python -m dance_results.official_import --csv '.\song_table.csv' --import
 データ構造は `Pack -> Song -> GameDifficulty -> PlayRecord` です。Schema 11 では、カタログ譜面が未登録の自作曲に対して `PlayRecord.song_id` で直接紐付ける正式記録にも対応しています。全テーブル、インデックス、トリガー、マイグレーション手順は[docs/DATABASE.md](docs/DATABASE.md)にまとめています。
 
 - 各 `SongFolder` を独立した曲としてルートディレクトリと相対パスで識別します。同名、同じ Artist、同じファイルハッシュであってもフォルダーをまたいで統合しません。
-- 旧データベース（Schema 1 から 10）は起動時に 1 バージョンずつバックアップとハッシュ検証を行ってから Schema 11 へ移行し、失敗時は自動ロールバックします。
+- 旧データベース（Schema 1 から 11）は起動時に 1 バージョンずつバックアップとハッシュ検証を行ってから Schema 12 へ移行し、失敗時は自動ロールバックします。
 - ファイルスキャンは `.sm`、`.dwi`、`.osu` だけから曲名と作者を読み取り、曲フォルダー内のサブディレクトリへの再帰やシンボリックリンクの追跡は行いません。1 ファイルの上限は 64 MiB です。
 - 完全スキャンで見つからないソースは `is_present = 0` を付けるだけで、曲 ID、難易度、履歴は削除しません。
 
@@ -115,7 +115,7 @@ OCR 用の仮想環境を使う場合は `.venv-ocr\Scripts\python.exe -X utf8 -
 - [ユーザーガイド](docs/USER_GUIDE.md)
 - [友人向けインストール・使用手順](docs/FRIEND_SETUP.md)
 - [ゲームフォルダーモード](docs/GAME_RESULTS.md)
-- [SQLite Schema 11 データモデル](docs/DATABASE.md)
+- [SQLite Schema 12 データモデル](docs/DATABASE.md)
 - [公式 K モードインポートの説明](docs/OFFICIAL_IMPORT.md)
 - [確認済みの要件](docs/REQUIREMENTS.md)
 - [検証記録](docs/VALIDATION.md)

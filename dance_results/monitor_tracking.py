@@ -5,7 +5,9 @@ import copy
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 import time
 from uuid import uuid4
 
@@ -22,10 +24,30 @@ def fingerprint(data):
 
 
 def atomic_json(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    temporary.replace(path)
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=target.parent,
+            prefix=target.name + '.',
+            suffix='.tmp',
+            delete=False,
+        ) as handle:
+            temp_path = handle.name
+            handle.write(payload)
+            handle.flush()
+        os.replace(temp_path, target)
+    except BaseException:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+        raise
 
 
 class Tracker:
