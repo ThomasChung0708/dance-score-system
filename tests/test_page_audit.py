@@ -1,14 +1,53 @@
 """Full-site audit regression: static routes and disconnected HTTP clients."""
-from io import BytesIO
 from html.parser import HTMLParser
+from io import BytesIO
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
-from urllib.request import urlopen
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 
+from dance_results.database import LibraryDatabase
 from dance_results.gui import create_server
-import test_gui as fixture
+
+
+EXPECTED_SECURITY_HEADERS = {
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': (
+        "default-src 'self'; script-src 'self'; style-src 'self'; "
+        "connect-src 'self'; img-src 'self' data: blob:; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    ),
+}
+
+HTML_ROUTES = {
+    '/': 'text/html; charset=utf-8',
+    '/monitor': 'text/html; charset=utf-8',
+    '/reviews': 'text/html; charset=utf-8',
+    '/history': 'text/html; charset=utf-8',
+    '/plays': 'text/html; charset=utf-8',
+}
+
+STATIC_ASSET_ROUTES = {
+    '/app.js': 'text/javascript; charset=utf-8',
+    '/style.css': 'text/css; charset=utf-8',
+    '/lamps.js': 'text/javascript; charset=utf-8',
+    '/lamps.css': 'text/css; charset=utf-8',
+    '/reviews.js': 'text/javascript; charset=utf-8',
+    '/reviews.css': 'text/css; charset=utf-8',
+    '/history.js': 'text/javascript; charset=utf-8',
+    '/history.css': 'text/css; charset=utf-8',
+    '/monitor.js': 'text/javascript; charset=utf-8',
+    '/source-choice.js': 'text/javascript; charset=utf-8',
+    '/player-settings.js': 'text/javascript; charset=utf-8',
+    '/game-sync.js': 'text/javascript; charset=utf-8',
+    '/plays.js': 'text/javascript; charset=utf-8',
+}
 
 
 class PageLinks(HTMLParser):
@@ -22,8 +61,15 @@ class PageLinks(HTMLParser):
 
 
 class PageAuditTests(unittest.TestCase):
-    setUp = fixture.GuiServiceTests.setUp
-    tearDown = fixture.GuiServiceTests.tearDown
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name).resolve()
+        self.path = self.base / 'library.sqlite3'
+        with LibraryDatabase(self.path, []):
+            pass
+
+    def tearDown(self):
+        self.temp.cleanup()
 
     def handler(self):
         server = create_server(self.path, monitor_directory=self.base/'monitor')
@@ -77,25 +123,17 @@ class PageAuditTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            routes = {
-                '/': 'text/html',
-                '/reviews': 'text/html',
-                '/history': 'text/html',
-                '/monitor': 'text/html',
-                '/app.js': 'text/javascript',
-                '/style.css': 'text/css',
-                '/lamps.js': 'text/javascript',
-                '/lamps.css': 'text/css',
-                '/reviews.js': 'text/javascript',
-                '/reviews.css': 'text/css',
-                '/history.js': 'text/javascript',
-                '/history.css': 'text/css',
-                '/monitor.js': 'text/javascript',
-            }
-            for route, mime in routes.items():
-                with self.subTest(route=route), urlopen(f'http://127.0.0.1:{server.server_port}{route}') as response:
+            routes = {**HTML_ROUTES, **STATIC_ASSET_ROUTES}
+            self.assertEqual(len(HTML_ROUTES), 5)
+            self.assertEqual(len(STATIC_ASSET_ROUTES), 13)
+            for route, content_type in routes.items():
+                with self.subTest(route=route), urlopen(
+                    f'http://127.0.0.1:{server.server_port}{route}'
+                ) as response:
                     self.assertEqual(response.status, 200)
-                    self.assertEqual(response.headers.get_content_type(), mime)
+                    self.assertEqual(response.headers.get('Content-Type'), content_type)
+                    for header, expected in EXPECTED_SECURITY_HEADERS.items():
+                        self.assertEqual(response.headers.get(header), expected)
                     self.assertGreater(len(response.read()), 0)
         finally:
             server.shutdown()
@@ -109,18 +147,19 @@ class PageAuditTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            public_routes = ('/', '/history', '/plays')
             hidden_routes = {'/monitor', '/reviews'}
-            for route in ('/', '/history', *sorted(hidden_routes)):
+            for route in (*public_routes, *sorted(hidden_routes)):
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'
                 ) as response:
                     self.assertEqual(response.status, 200)
                     markup = response.read().decode('utf-8')
-                    if route in ('/', '/history'):
+                    if route in public_routes:
                         links = PageLinks()
                         links.feed(markup)
                         self.assertFalse(links.paths & hidden_routes)
-                        self.assertIn('/history' if route == '/' else '/', links.paths)
+                        self.assertTrue(set(public_routes).issubset(links.paths))
         finally:
             server.shutdown()
             server.server_close()
