@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import os
 import sqlite3
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -16,7 +19,16 @@ from unittest.mock import patch
 from dance_results import app_paths, song_cache
 from dance_results.database import LibraryDatabase
 from dance_results.game_folder import GameFolderError, character_results, resolve
-from dance_results.game_sync import GameSync, parse_line, ResultLineError, song_folder_key, _split_root
+from dance_results.game_sync import (
+    GameSync,
+    ResultLineError,
+    _split_root,
+    _write_json,
+    line_identity,
+    parse_line,
+    song_folder_key,
+    sync_external,
+)
 from dance_results.official_import import REQUIRED
 
 
@@ -430,6 +442,274 @@ class GameSyncTests(unittest.TestCase):
         after = set(directory.glob('*.pre-game-sync.*.sqlite3'))
         self.assertEqual(1, len(after - before))
         self.assertTrue(before <= after)
+
+    def test_bom_prefixed_result_line_imports_and_preserves_non_bom_identity(self):
+        first = official_line(at='2026-11-17T12:42:16Z')
+        second = official_line(at='2026-11-17T12:45:00Z', perfect=700, cool=47)
+        raw_first = json.dumps(first, ensure_ascii=False).encode('utf-8')
+        raw_second = json.dumps(second, ensure_ascii=False).encode('utf-8')
+        expected_sha = hashlib.sha256(raw_first).hexdigest()
+        self.assertEqual(
+            (expected_sha, 'game-log:' + expected_sha, 'game-' + expected_sha[:40]),
+            line_identity(raw_first),
+        )
+        self.assertEqual(line_identity(raw_first), line_identity(b'\xef\xbb\xbf' + raw_first))
+        self.assertEqual(parse_line(raw_first), parse_line(b'\xef\xbb\xbf' + raw_first))
+
+        with open(self.fixture.character / 'results.jsonl', 'wb') as handle:
+            handle.write(b'\xef\xbb\xbf' + raw_first + b'\r\n')
+            handle.write(b'\xef\xbb\xbf\r\n')
+            handle.write(raw_second + b'\n')
+
+        status = self.fixture.sync.run_once()
+        self.assertEqual([], status['rejected'])
+        self.assertEqual(2, status['imported_total'])
+        records = self.fixture.records()
+        self.assertEqual(2, len(records))
+        self.assertEqual('game-log:' + expected_sha, records[0]['review_id'])
+        self.assertEqual('game-' + expected_sha[:40], records[0]['session_id'])
+        evidence = json.loads(records[0]['evidence_json'])
+        self.assertFalse(evidence['game_result_line'].startswith('\ufeff'))
+
+        self.fixture.sync.state_path.unlink()
+        resync = self.fixture.sync.run_once()
+        self.assertEqual([], resync['rejected'])
+        self.assertEqual(2, len(self.fixture.records()))
+
+    def test_bom_prefixed_pending_line_retries_cleanly(self):
+        pending_line = official_line(
+            song={'kind': 'official', 'title': 'New BOM', 'gn': 'sdom9998k.gn', 'fileId': 19998},
+            level=5, chartJudged=300, perfect=300, cool=0, maxCombo=300,
+        )
+        raw = json.dumps(pending_line, ensure_ascii=False).encode('utf-8')
+        with open(self.fixture.character / 'results.jsonl', 'wb') as handle:
+            handle.write(b'\xef\xbb\xbf' + raw + b'\n')
+        status = self.fixture.sync.run_once()
+        self.assertEqual([], status['rejected'])
+        self.assertEqual(1, len(status['pending']))
+        self.fixture.write_csv([
+            k_row(),
+            k_row(fileId='19998', gn='sdom9998k.gn', title='New BOM', lvHard='5', notesHard='300'),
+        ])
+        status = self.fixture.sync.run_once()
+        self.assertEqual([], status['pending'])
+        self.assertEqual([], status['rejected'])
+        self.assertEqual(1, len(self.fixture.records()))
+
+    def test_write_json_uses_unique_temp_files_and_cleans_up_on_error(self):
+        target = self.fixture.database.parent / 'atomic-test.json'
+        _write_json(target, {'version': 1})
+        seen_temps: list[Path] = []
+
+        def fail_replace(src, dst):
+            seen_temps.append(Path(src))
+            raise OSError('simulated replace failure')
+
+        with patch.object(os, 'replace', fail_replace):
+            with self.assertRaisesRegex(OSError, 'simulated replace failure'):
+                _write_json(target, {'version': 2})
+
+        self.assertEqual(1, len(seen_temps))
+        self.assertNotEqual(target.with_name(target.name + '.tmp'), seen_temps[0])
+        self.assertFalse(seen_temps[0].exists())
+        self.assertEqual([], list(target.parent.glob(target.name + '.*.tmp')))
+        self.assertEqual({'version': 1}, json.loads(target.read_text(encoding='utf-8')))
+
+    def test_concurrent_configure_and_selected_character_never_race(self):
+        other = self.fixture.data / 'PROFILE' / '00000001'
+        other.mkdir(parents=True)
+        (other / 'profile.json').write_text(
+            json.dumps({'name': 'Runner2', 'lastPlayedAt': '2026-11-18T00:00:00Z'}),
+            encoding='utf-8',
+        )
+        folder = resolve(str(self.fixture.game))
+        keys = ['accounts/acc/656974687761', '00000001']
+        errors: list[BaseException] = []
+        barrier = threading.Barrier(6)
+
+        def configure_worker(worker_id: int) -> None:
+            try:
+                barrier.wait(timeout=5)
+                for step in range(40):
+                    self.fixture.sync.configure(
+                        str(self.fixture.game),
+                        keys[(worker_id + step) % len(keys)],
+                        wake=False,
+                    )
+            except BaseException as error:
+                errors.append(error)
+
+        def selected_worker() -> None:
+            try:
+                barrier.wait(timeout=5)
+                for _ in range(40):
+                    self.fixture.sync.selected_character(folder)
+                    self.fixture.sync.status()
+            except BaseException as error:
+                errors.append(error)
+
+        class SubsetFolder:
+            def __init__(self, base_folder, only_key: str):
+                self.game_dir = base_folder.game_dir
+                self._only_key = only_key
+                self._base = base_folder
+
+            def characters(self):
+                return [c for c in self._base.characters() if c.key == self._only_key]
+
+        subset_folder = SubsetFolder(folder, '00000001')
+
+        def fallback_worker() -> None:
+            try:
+                barrier.wait(timeout=5)
+                for _ in range(40):
+                    chosen = self.fixture.sync.selected_character(subset_folder)
+                    self.assertIsNotNone(chosen)
+            except BaseException as error:
+                errors.append(error)
+
+        threads = [
+            threading.Thread(target=configure_worker, args=(0,)),
+            threading.Thread(target=configure_worker, args=(1,)),
+            threading.Thread(target=selected_worker),
+            threading.Thread(target=selected_worker),
+            threading.Thread(target=fallback_worker),
+            threading.Thread(target=fallback_worker),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+            self.assertFalse(thread.is_alive())
+
+        self.assertEqual([], errors)
+        settings = json.loads(self.fixture.sync.settings_path.read_text(encoding='utf-8'))
+        self.assertEqual(str(folder.game_dir), settings['game_dir'])
+        self.assertIn(settings['character'], keys)
+        self.assertEqual([], list(self.fixture.sync.settings_path.parent.glob('game-settings.json*.tmp')))
+
+    def test_gn_and_malody_external_songs_use_unknown_format_status(self):
+        self.fixture.write_cache([
+            (0, '\\Pack\\OsuSong', 'Pack', [
+                {'key': '', 'title': 'OsuSong', 'artist': 'A', 'pack_id': 'sha256:osu', 'format': 1, 'charts': [(2, 5, 100)]},
+            ]),
+            (0, '\\Pack\\SmSong', 'Pack', [
+                {'key': '', 'title': 'SmSong', 'artist': 'B', 'pack_id': 'sha256:sm', 'format': 2, 'charts': [(2, 6, 120)]},
+            ]),
+            (0, '\\Pack\\GnPack', 'Pack', [
+                {'key': 'a.gn', 'title': 'GnSong', 'artist': 'C', 'pack_id': 'sha256:gn', 'format': 3, 'charts': [(2, 7, 140)]},
+            ]),
+            (0, '\\Pack\\MalodySong', 'Pack', [
+                {'key': '', 'title': 'MalodySong', 'artist': 'D', 'pack_id': 'sha256:mc', 'format': 4, 'charts': [(2, 8, 160)]},
+            ]),
+        ])
+        unknown_folder = self.fixture.songs_root / 'Downloads' / 'UnknownMalody'
+        self.fixture.append(external_line(
+            self.fixture,
+            song={
+                'folder': str(unknown_folder),
+                'packId': 'sha256:unknown-mc',
+                'title': 'UnknownMalody',
+                'format': 4,
+            },
+        ))
+        status = self.fixture.sync.run_once()
+        self.assertEqual([], status['rejected'])
+        with self.fixture.db() as db:
+            formats = {
+                row['latest_title']: (row['source_format'], row['format_status'])
+                for row in db.execute("SELECT latest_title,source_format,format_status FROM songs WHERE source_type='custom'")
+            }
+        self.assertEqual(('osu', 'single'), formats['OsuSong'])
+        self.assertEqual(('sm', 'single'), formats['SmSong'])
+        self.assertEqual((None, 'unknown'), formats['GnSong'])
+        self.assertEqual((None, 'unknown'), formats['MalodySong'])
+        self.assertEqual((None, 'unknown'), formats['UnknownMalody'])
+
+    def test_reappearing_external_song_restores_is_present_without_title_change(self):
+        self.fixture.sync.run_once()
+        with self.fixture.db() as db:
+            db.execute("UPDATE songs SET is_present=0 WHERE latest_title='外部曲'")
+            db.execute(
+                "UPDATE songs SET is_present=0,payload_json='{}',latest_title='Legacy Title' "
+                "WHERE latest_title='包裡第一首'"
+            )
+            db.commit()
+
+        cache = song_cache.read(self.fixture.data / 'CACHE' / 'external_song_cache.json')
+        with self.fixture.sync._write() as db:
+            stats = sync_external(db, cache)
+
+        self.assertGreaterEqual(stats['external_updated'], 2)
+        with self.fixture.db() as db:
+            rows = {
+                row['folder_key']: (row['is_present'], row['latest_title'])
+                for row in db.execute("SELECT folder_key,is_present,latest_title FROM songs WHERE source_type='custom'")
+            }
+        self.assertEqual((1, '外部曲'), rows['pack/song'])
+        self.assertEqual((1, 'Legacy Title'), rows['pack/bundle|a.gn'])
+
+    def test_sync_official_updates_file_id_when_csv_changes(self):
+        self.fixture.sync.run_once()
+        with self.fixture.db() as db:
+            before = db.execute(
+                "SELECT song_id,file_id FROM official_song_sources WHERE gn='sdom5023k.gn'"
+            ).fetchone()
+        self.assertEqual('15023', before['file_id'])
+
+        self.fixture.write_csv([k_row(fileId='25023')])
+        self.fixture.sync.run_once()
+        with self.fixture.db() as db:
+            after = db.execute(
+                "SELECT song_id,file_id FROM official_song_sources WHERE gn='sdom5023k.gn'"
+            ).fetchone()
+            count = db.execute("SELECT count(*) FROM official_song_sources WHERE gn='sdom5023k.gn'").fetchone()[0]
+        self.assertEqual(1, count)
+        self.assertEqual(before['song_id'], after['song_id'])
+        self.assertEqual('25023', after['file_id'])
+
+    def test_rejected_records_persist_across_restarts_deduplicated_and_bounded(self):
+        bad_lines = [f'{{bad-{index}' for index in range(60)]
+        self.fixture.append(*bad_lines)
+        status = self.fixture.sync.run_once()
+        self.assertEqual(50, len(status['rejected']))
+        expected_offsets = sorted(item['offset'] for item in status['rejected'])
+        all_offsets = []
+        offset = 0
+        for line in bad_lines:
+            all_offsets.append(offset)
+            offset += len(line.encode('utf-8')) + 1
+        self.assertEqual(all_offsets[-50:], expected_offsets)
+
+        restarted = GameSync(self.fixture.database, self.fixture.database.parent)
+        self.assertEqual(status['rejected'], restarted.status()['rejected'])
+        after_sync = restarted.run_once()
+        self.assertEqual(status['rejected'], after_sync['rejected'])
+
+        state = json.loads(self.fixture.sync.state_path.read_text(encoding='utf-8'))
+        for entry in state['files'].values():
+            entry['offset'] = 0
+        self.fixture.sync.state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+        deduped = restarted.run_once()
+        self.assertEqual(50, len(deduped['rejected']))
+        self.assertEqual(50, len({(item['file'], item['offset']) for item in deduped['rejected']}))
+
+    def test_legacy_game_sync_state_without_rejected_key_loads_cleanly(self):
+        folder = resolve(str(self.fixture.game))
+        legacy_state = {
+            'game_dir': str(folder.game_dir),
+            'files': {},
+            'catalog': {},
+            'pending': {},
+        }
+        self.fixture.sync.state_path.write_text(json.dumps(legacy_state, ensure_ascii=False, indent=2), encoding='utf-8')
+        restarted = GameSync(self.fixture.database, self.fixture.database.parent)
+        self.assertEqual([], restarted.status()['rejected'])
+        status = restarted.run_once()
+        self.assertEqual('watching', status['state'])
+        self.assertEqual([], status['rejected'])
+        saved = json.loads(self.fixture.sync.state_path.read_text(encoding='utf-8'))
+        self.assertEqual([], saved['rejected'])
 
 
 class CharacterChoiceTests(unittest.TestCase):
