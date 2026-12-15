@@ -103,6 +103,14 @@
       bar.classList.toggle('error', status.state === 'error');
     }
     if (button) button.classList.toggle('linked', Boolean(status.game_dir));
+    const retryButton = $('game-retry-rejected');
+    if (retryButton) {
+      const count = Array.isArray(status.rejected) ? status.rejected.length : 0;
+      retryButton.hidden = count === 0;
+      if (count > 0 && !retryButton.disabled) {
+        retryButton.textContent = '重試未存紀錄（' + count + '）';
+      }
+    }
     renderDetail(status);
     if (lastImported !== null && status.imported_total > lastImported) {
       // New results arrived: let the library page refresh its lamps.
@@ -173,6 +181,71 @@
     }
   }
 
+  async function retryRejected() {
+    const retryButton = $('game-retry-rejected');
+    if (!retryButton) return;
+    const label = retryButton.textContent;
+    showError('');
+    retryButton.disabled = true;
+    retryButton.textContent = '重試中…';
+    try {
+      const result = await api('/api/game/retry-rejected', {});
+      if (result.status) render(result.status);
+      const box = $('game-result');
+      if (box) {
+        box.textContent = (
+          '已重試 ' + result.attempted + ' 筆：成功匯入 ' + result.imported
+          + ' 筆、待歌單同步 ' + result.unresolved + ' 筆、仍無法匯入 ' + result.still_rejected + ' 筆'
+        );
+        box.hidden = false;
+      }
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      retryButton.disabled = false;
+      if (!retryButton.hidden && retryButton.textContent === '重試中…') {
+        retryButton.textContent = label;
+      }
+    }
+  }
+
+  async function downloadExport(path, filename, trigger) {
+    const label = trigger.textContent;
+    showError('');
+    trigger.disabled = true;
+    trigger.textContent = '準備中…';
+    try {
+      const response = await fetch(path, {headers: {'X-Dance-Token': token}});
+      if (!response.ok) {
+        let message = '下載失敗';
+        try {
+          const data = await response.json();
+          if (data && data.error) message = data.error;
+        } catch (_error) {}
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const box = $('game-result');
+      if (box) {
+        box.textContent = '已開始下載 ' + filename;
+        box.hidden = false;
+      }
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      trigger.disabled = false;
+      trigger.textContent = label;
+    }
+  }
+
   function showError(message) {
     const box = $('game-error');
     if (!box) return;
@@ -200,6 +273,28 @@
     $('game-character').addEventListener('change', (event) => {
       saveAndSync({game_dir: $('game-dir').value, character: event.target.value});
     });
+    const retryButton = $('game-retry-rejected');
+    if (retryButton) {
+      retryButton.addEventListener('click', retryRejected);
+    }
+    const exportCsv = $('game-export-csv');
+    if (exportCsv) {
+      exportCsv.addEventListener('click', () => {
+        downloadExport('/api/export/scores.csv', 'dance-scores.csv', exportCsv);
+      });
+    }
+    const exportJson = $('game-export-json');
+    if (exportJson) {
+      exportJson.addEventListener('click', () => {
+        downloadExport('/api/export/scores.json', 'dance-scores.json', exportJson);
+      });
+    }
+    const exportBackup = $('game-export-backup');
+    if (exportBackup) {
+      exportBackup.addEventListener('click', () => {
+        downloadExport('/api/export/backup.sqlite3', 'dance-library-backup.sqlite3', exportBackup);
+      });
+    }
   }
 
   refresh();
