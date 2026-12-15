@@ -1,6 +1,5 @@
 """Exercise actual review HTML/JS with an existing local Playwright/Edge."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +13,7 @@ from uuid import uuid4
 from dance_results.monitor_tracking import atomic_json
 
 from dance_results.gui import create_server
+from tests._dom_runtime import require_dom_runtime
 import test_result_review as fixture
 import test_round33_followup as source_fixture
 
@@ -23,11 +23,7 @@ class ReviewDOMTests(unittest.TestCase):
     tearDown = fixture.ReviewPersistenceTests.tearDown
 
     def run_browser(self, mode):
-        runtime = Path(os.environ.get('LOCALAPPDATA', Path.home()/'AppData/Local')).parent.parent/'.cache/codex-runtimes/codex-primary-runtime/dependencies/node'
-        node = shutil.which('node') or str(runtime/'bin/node.exe')
-        playwright = runtime/'node_modules/playwright'
-        if not Path(node).is_file() or not playwright.exists():
-            self.skipTest('Existing Node/Playwright runtime unavailable')
+        node, playwright = require_dom_runtime(self)
         server = create_server(self.db, monitor_directory=self.output)
         if hasattr(self, 'configure_server'):
             self.configure_server(server)

@@ -15,7 +15,7 @@ from dance_results.result_review import ResultReviews
 from dance_results.download_tracking import DownloadTracker,session_download
 from dance_results.gui import create_server
 
-ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'reports/phase5d1/gui'
+ROOT=Path(__file__).resolve().parents[2];OUT=ROOT/'reports/phase5d1/gui'
 DB=OUT/'ISOLATED.sqlite3';MON=OUT/'monitor';SONG=OUT/'SONG'
 
 

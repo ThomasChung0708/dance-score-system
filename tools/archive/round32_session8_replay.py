@@ -33,7 +33,7 @@ from dance_results.sqlite_safety import audit, projection, row_limits, check_int
 from dance_results.submissions import SubmissionService
 from dance_results.verified_auto import automatic_request
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT/'data/library.sqlite3'
 SESSIONS = ('a2f67ad5-694b-45b3-bb75-558fe93b5909', '0216118f-4ed3-4bf6-8d17-ec6a93878a2d')
 

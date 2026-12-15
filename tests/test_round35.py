@@ -691,10 +691,15 @@ class AutoAndDownloadTests(unittest.TestCase):
         from dance_results.download_tracking import guest_download_binding
         from dance_results.ocr_matching import ReadOnlyCatalog
         c = ReadOnlyCatalog(self.db)
-        c.db = Mock(wraps=c.db)
-        c.db.execute.return_value.fetchone.return_value = None
-        with patch('dance_results.download_tracking.ReadOnlyCatalog', return_value=c):
-            self.assertIsNone(guest_download_binding(self.service, row, evidence))
+        real_db = c.db
+        try:
+            c.db = Mock(close=real_db.close)
+            c.db.execute.return_value.fetchone.return_value = None
+            with patch('dance_results.download_tracking.ReadOnlyCatalog', return_value=c):
+                self.assertIsNone(guest_download_binding(self.service, row, evidence))
+            c.db.execute.assert_called_once()
+        finally:
+            real_db.close()
 
     def make_download_tracker(self):
         from dance_results.download_tracking import DownloadTracker

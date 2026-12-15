@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from dance_results.monitor_tracking import atomic_json
-from tools.replay_realplay4 import PROJECT, replay
+from tools.archive.replay_realplay4 import PROJECT, replay
 
 
 def acceptance(report):

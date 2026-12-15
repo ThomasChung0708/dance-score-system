@@ -1,9 +1,7 @@
 """History suggestions use disposable catalogs, never the user's database."""
 from contextlib import closing
 import json
-import os
 from pathlib import Path
-import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -19,6 +17,7 @@ from dance_results.gui import create_server
 from dance_results.library_service import LibraryError, LibraryService
 from dance_results.scanner import scan_library
 from dance_results.submissions import normalize_song_search, SubmissionService
+from tests._dom_runtime import require_dom_runtime
 
 
 class NormalizationTests(unittest.TestCase):
@@ -37,7 +36,7 @@ class HistorySongSearchTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()
         self.db = self.base / 'library.sqlite3'
         root = self.base / 'SONG'
         songs = [
@@ -249,11 +248,7 @@ class HistorySongSearchTests(unittest.TestCase):
             self.assertEqual(error.exception.code, status)
 
     def test_browser_song_selection_keyboard_clear_deep_link_and_stale_results(self):
-        runtime = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')).parent.parent / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node'
-        node = shutil.which('node') or str(runtime / 'bin/node.exe')
-        playwright = runtime / 'node_modules/playwright'
-        if not Path(node).is_file() or not playwright.exists():
-            self.skipTest('Existing Node/Playwright runtime unavailable')
+        node, playwright = require_dom_runtime(self)
         self.record(self.ids['Exact'])
         _, base = self.start_server()
         result = subprocess.run([
