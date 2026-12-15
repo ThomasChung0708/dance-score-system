@@ -114,16 +114,35 @@ async function main() {
       await page.route('**/api/monitor/windows?**', route => route.fulfill({
         status:200, contentType:'application/json', body:JSON.stringify({windows:[]})
       }));
-      for (const route of ['/', '/reviews', '/history', '/monitor']) {
-        const gameResponse = route === '/' || route === '/history'
-          ? page.waitForResponse(response => new URL(response.url()).pathname === '/api/game')
+      for (const route of ['/', '/reviews', '/history', '/plays', '/stats', '/monitor']) {
+        const requestedPaths = [];
+        const onRequest = request => requestedPaths.push(new URL(request.url()).pathname);
+        page.on('request', onRequest);
+        const expectedApi = route === '/' ? '/api/game'
+          : route === '/history' ? '/api/history'
+          : route === '/stats' ? '/api/stats'
+          : null;
+        const apiResponse = expectedApi
+          ? page.waitForResponse(response => new URL(response.url()).pathname === expectedApi)
+          : null;
+        const storageResponse = route === '/history'
+          ? page.waitForResponse(response => new URL(response.url()).pathname === '/api/reviews/storage')
           : null;
         await page.goto(base + route);
         await page.waitForSelector('.motion-control');
-        if (gameResponse) {
-          assert.equal((await gameResponse).status(), 200);
+        if (apiResponse) {
+          assert.equal((await apiResponse).status(), 200);
+        }
+        if (storageResponse) {
+          assert.equal((await storageResponse).status(), 200);
+        }
+        if (['/', '/history', '/plays', '/stats'].includes(route)) {
           assert.equal(await page.locator('a[href="/monitor"], a[href="/reviews"]').count(), 0);
         }
+        if (route === '/history') {
+          assert.equal(requestedPaths.includes('/api/game'), false);
+        }
+        page.off('request', onRequest);
         for (const width of [390, 700, 768]) {
           await page.setViewportSize({width, height:932});
           const actual = await page.evaluate(() => ({

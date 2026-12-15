@@ -8,11 +8,11 @@ async function main() {
     const page = await browser.newPage({viewport: {width: 1440, height: 1000}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    for (const route of ['/', '/history', '/plays']) {
+    for (const route of ['/', '/history', '/stats', '/plays']) {
       await page.goto(base + route);
       const links = page.locator('nav[aria-label="主要導覽"] a');
       assert.deepEqual(await links.evaluateAll(nodes => nodes.map(n => [n.textContent.trim(), n.getAttribute('href')])),
-        [['歌曲庫', '/'], ['歷史成績', '/history'], ['遊玩次數', '/plays']]);
+        [['歌曲庫', '/'], ['歷史成績', '/history'], ['遊玩次數', '/plays'], ['個人統計', '/stats']]);
       assert.equal(await page.locator('a[aria-current="page"]').getAttribute('href'), route);
     }
     await page.waitForSelector('.plays-row');

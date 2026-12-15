@@ -31,6 +31,7 @@ HTML_ROUTES = {
     '/reviews': 'text/html; charset=utf-8',
     '/history': 'text/html; charset=utf-8',
     '/plays': 'text/html; charset=utf-8',
+    '/stats': 'text/html; charset=utf-8',
 }
 
 STATIC_ASSET_ROUTES = {
@@ -47,6 +48,8 @@ STATIC_ASSET_ROUTES = {
     '/player-settings.js': 'text/javascript; charset=utf-8',
     '/game-sync.js': 'text/javascript; charset=utf-8',
     '/plays.js': 'text/javascript; charset=utf-8',
+    '/stats.js': 'text/javascript; charset=utf-8',
+    '/stats.css': 'text/css; charset=utf-8',
 }
 
 
@@ -124,8 +127,8 @@ class PageAuditTests(unittest.TestCase):
         thread.start()
         try:
             routes = {**HTML_ROUTES, **STATIC_ASSET_ROUTES}
-            self.assertEqual(len(HTML_ROUTES), 5)
-            self.assertEqual(len(STATIC_ASSET_ROUTES), 13)
+            self.assertEqual(len(HTML_ROUTES), 6)
+            self.assertEqual(len(STATIC_ASSET_ROUTES), 15)
             for route, content_type in routes.items():
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'
@@ -147,7 +150,7 @@ class PageAuditTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            public_routes = ('/', '/history', '/plays')
+            public_routes = ('/', '/history', '/plays', '/stats')
             hidden_routes = {'/monitor', '/reviews'}
             for route in (*public_routes, *sorted(hidden_routes)):
                 with self.subTest(route=route), urlopen(
@@ -160,6 +163,8 @@ class PageAuditTests(unittest.TestCase):
                         links.feed(markup)
                         self.assertFalse(links.paths & hidden_routes)
                         self.assertTrue(set(public_routes).issubset(links.paths))
+                    if route == '/history':
+                        self.assertNotIn('/game-sync.js', markup)
         finally:
             server.shutdown()
             server.server_close()

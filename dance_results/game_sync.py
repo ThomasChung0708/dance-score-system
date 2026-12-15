@@ -978,3 +978,137 @@ class GameSync:
         if backup is not None:
             prune_backups(self.database, BACKUP_LABEL, newest=backup, keep=KEEP_BACKUPS)
         return imported, rejected
+
+    def _read_rejected_line(self, folder: GameFolder, file_str, offset) -> tuple[bytes | None, str | None]:
+        if not isinstance(file_str, str) or not file_str or type(offset) is not int or offset < 0:
+            return None, '紀錄位置資料不正確'
+        profile_root = folder.profile_dir.resolve()
+        candidate = Path(file_str)
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError:
+            return None, '找不到原本的成績紀錄檔'
+        if candidate.is_symlink() or not resolved.is_file() or resolved.name != 'results.jsonl':
+            return None, '紀錄檔路徑不在角色資料目錄內'
+        if not resolved.is_relative_to(profile_root):
+            return None, '紀錄檔路徑不在角色資料目錄內'
+        try:
+            if offset >= resolved.stat().st_size:
+                return None, '成績紀錄檔已變短，原位置無資料'
+            with open(resolved, 'rb') as handle:
+                handle.seek(offset)
+                raw = handle.readline()
+        except OSError as error:
+            return None, str(error)
+        if not raw.endswith(b'\n'):
+            return None, '該行紀錄尚未寫入完成'
+        normalized = _normalize_line(raw.rstrip(b'\r\n'))
+        if not normalized.strip():
+            return None, '原位置沒有有效成績內容'
+        return normalized, None
+
+    def retry_rejected(self) -> dict:
+        with self._run_lock:
+            game_dir = self.game_dir()
+            if not game_dir:
+                return {'attempted': 0, 'imported': 0, 'unresolved': 0, 'still_rejected': 0}
+            folder = resolve(game_dir)
+            state = _read_json(self.state_path, {})
+            if not isinstance(state, dict) or state.get('game_dir') != str(folder.game_dir):
+                return {'attempted': 0, 'imported': 0, 'unresolved': 0, 'still_rejected': 0}
+            state.setdefault('files', {})
+            state.setdefault('catalog', {})
+            state.setdefault('pending', {})
+            entries = _normalize_rejected(state.get('rejected'))
+            if not entries:
+                return {'attempted': 0, 'imported': 0, 'unresolved': 0, 'still_rejected': 0}
+
+            attempted = 0
+            imported_count = 0
+            unresolved_count = 0
+            still_rejected_count = 0
+            imported_records: list[dict] = []
+            remaining_rejected: list[dict] = []
+            readable: list[tuple[dict, bytes]] = []
+
+            for entry in entries:
+                attempted += 1
+                raw, read_error = self._read_rejected_line(folder, entry.get('file'), entry.get('offset'))
+                if read_error is not None:
+                    remaining_rejected.append({
+                        'file': entry.get('file'),
+                        'offset': entry.get('offset'),
+                        'reason': read_error,
+                    })
+                    still_rejected_count += 1
+                else:
+                    readable.append((entry, raw))
+
+            backup = None
+            if readable:
+                with self._write() as db:
+                    if any(not already_imported(db, raw) for _, raw in readable):
+                        backup = verified_backup(db, self.database, BACKUP_LABEL)
+                    resolver = _Resolver(db, folder)
+                    for entry, raw in readable:
+                        file_str = entry['file']
+                        offset = entry['offset']
+                        pending_key = f'{file_str}#{offset}'
+                        try:
+                            data = parse_line(raw)
+                            db.execute('SAVEPOINT game_retry_line')
+                            try:
+                                result = import_line(
+                                    db, data, raw, source_path=file_str, offset=offset, resolver=resolver,
+                                )
+                                db.execute('RELEASE game_retry_line')
+                            except BaseException:
+                                db.execute('ROLLBACK TO game_retry_line')
+                                db.execute('RELEASE game_retry_line')
+                                raise
+                            state['pending'].pop(pending_key, None)
+                            if result is not None:
+                                song = data['song']
+                                imported_records.append({
+                                    **result,
+                                    'title': song.get('title'),
+                                    'player': data.get('player'),
+                                    'at': data.get('at'),
+                                })
+                                imported_count += 1
+                        except Unresolved as error:
+                            state['pending'][pending_key] = {
+                                'line': raw.decode('utf-8', 'replace'),
+                                'reason': str(error),
+                            }
+                            unresolved_count += 1
+                        except (ResultLineError, ValueError, sqlite3.IntegrityError) as error:
+                            state['pending'].pop(pending_key, None)
+                            remaining_rejected.append({
+                                'file': file_str,
+                                'offset': offset,
+                                'reason': str(error),
+                            })
+                            still_rejected_count += 1
+
+            state['rejected'] = _normalize_rejected(remaining_rejected)
+            _write_json(self.state_path, state)
+            for record in imported_records:
+                self.event_feed.publish(record['record_id'])
+            if backup is not None:
+                prune_backups(self.database, BACKUP_LABEL, newest=backup, keep=KEEP_BACKUPS)
+            with self._lock:
+                self._status['imported_total'] += len(imported_records)
+                if imported_records:
+                    self._status['last_imported'] = (imported_records + self._status['last_imported'])[:20]
+                self._status['rejected'] = list(state['rejected'])
+                self._status['pending'] = [
+                    {'file': key.rsplit('#', 1)[0], 'reason': item.get('reason')}
+                    for key, item in state['pending'].items()
+                ][:20]
+            return {
+                'attempted': attempted,
+                'imported': imported_count,
+                'unresolved': unresolved_count,
+                'still_rejected': still_rejected_count,
+            }
