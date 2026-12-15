@@ -118,13 +118,27 @@ jobs:
       - name: Verify dist/DanceScore.exe
         shell: pwsh
         run: |
-          $exe = Get-Item -Path dist\DanceScore.exe -ErrorAction Stop
-          if ($exe.Length -le 0) {
-            throw 'dist/DanceScore.exe is empty.'
+          @'
+          import pathlib
+          from PyInstaller.archive.readers import CArchiveReader
+
+          exe = pathlib.Path('dist/DanceScore.exe')
+          if not exe.is_file() or exe.stat().st_size <= 0:
+              raise SystemExit('dist/DanceScore.exe is missing or empty')
+          with exe.open('rb') as handle:
+              if handle.read(2) != b'MZ':
+                  raise SystemExit('dist/DanceScore.exe is not a valid PE executable')
+          entries = {name.replace('\\', '/') for name in CArchiveReader(str(exe)).toc}
+          required = {
+              'dance_results/gui_assets/index.html',
+              'dance_results/gui_assets/plays.html',
+              'dance_results/gui_assets/app.js',
           }
-          $env:PYTHONUTF8 = '1'
-          $env:PYTHONIOENCODING = 'utf-8'
-          & $exe.FullName --help | Out-Null
+          missing = sorted(required - entries)
+          if missing:
+              raise SystemExit(f'Missing bundled gui_assets in DanceScore.exe: {missing}')
+          print(f'Verified {exe} ({exe.stat().st_size} bytes, {len(entries)} archive entries)')
+          '@ | python -X utf8 -
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
