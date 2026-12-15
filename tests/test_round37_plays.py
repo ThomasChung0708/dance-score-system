@@ -1,8 +1,6 @@
 """Song-wide owner totals and ranking, exercised through the token API."""
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -16,13 +14,14 @@ from dance_results.gui import create_server
 from dance_results import play_counts
 from dance_results.library_service import LibraryService
 from test_game_sync import GameFixture, external_line, official_line
+from tests._dom_runtime import require_dom_runtime
 
 
 class PlayCountTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(temporary.name).resolve()
         self.fixture = GameFixture(self.base)
         self.fixture.append(
             official_line(at='2026-11-17T12:00:00Z', online=False),
@@ -289,11 +288,7 @@ class PlayCountTests(unittest.TestCase):
         self.assertEqual(actual['play_count'], 2)
 
     def test_browser_ranking_navigation_live_refresh_and_empty_state(self):
-        runtime = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')).parent.parent / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node'
-        node = os.environ.get('DANCE_NODE') or shutil.which('node') or str(runtime / 'bin/node.exe')
-        playwright = Path(os.environ.get('DANCE_PLAYWRIGHT') or runtime / 'node_modules/playwright')
-        if not Path(node).is_file() or not playwright.exists():
-            self.skipTest('Node/Playwright unavailable')
+        node, playwright = require_dom_runtime(self)
         self.legacy('unknown-dom', title='未入庫歌曲', artist='原作者')
         result = subprocess.run(
             [node, str(Path(__file__).with_name('round37_plays_dom.cjs')), str(playwright),

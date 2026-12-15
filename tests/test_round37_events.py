@@ -1,9 +1,7 @@
 """Committed game receipts reach the existing API and both list pages."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -16,13 +14,14 @@ from dance_results.gui import create_server
 from dance_results.library_service import LibraryError, LibraryService
 from dance_results.record_events import RecordEventFeed
 from test_game_sync import GameFixture, external_line, official_line
+from tests._dom_runtime import require_dom_runtime
 
 
 class GameEventTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(temporary.name).resolve()
         self.fixture = GameFixture(self.base)
         self.fixture.sync.run_once()
 
@@ -206,12 +205,7 @@ class GameEventTests(unittest.TestCase):
         self.assertEqual(len(feed.snapshot()), 20)
 
     def test_browser_live_receipts_keep_filters_page_selection_and_edits(self):
-        runtime = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')).parent.parent / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node'
-        node = os.environ.get('DANCE_NODE') or shutil.which('node') or str(runtime / 'bin/node.exe')
-        playwright = Path(os.environ.get('DANCE_PLAYWRIGHT') or runtime / 'node_modules/playwright')
-        if not Path(node).is_file() or not playwright.exists():
-            self.skipTest('Node/Playwright unavailable; set DANCE_NODE to the node executable '
-                          'and DANCE_PLAYWRIGHT to the playwright node package directory')
+        node, playwright = require_dom_runtime(self)
         # Improvements keep enough visible rows to exercise history's next page;
         # tied plays remain available only in the separate growth history.
         self.fixture.append(*[

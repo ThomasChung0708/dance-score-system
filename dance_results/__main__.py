@@ -11,13 +11,13 @@ from .database import LibraryDatabase
 from .report import write_report
 from .scanner import scan_library
 
-DEFAULT_ROOT = r"D:\Dance v1.9.0-dev-be622\DATA\ADDON\SONG"
+DEFAULT_ROOT: str | None = None
 from .app_paths import app_home
 
 PROJECT_ROOT = app_home()
 
 
-def choose_directory(initial: str) -> str | None:
+def choose_directory(initial: str | None = None) -> str | None:
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -25,8 +25,12 @@ def choose_directory(initial: str) -> str | None:
         window.withdraw()
         window.attributes("-topmost", True)
         try:
-            return filedialog.askdirectory(title="選擇 SONG 歌曲資料夾（唯讀掃描）", initialdir=initial,
-                                           mustexist=True, parent=window) or None
+            return filedialog.askdirectory(
+                title="選擇 SONG 歌曲資料夾（唯讀掃描）",
+                initialdir=initial or str(PROJECT_ROOT),
+                mustexist=True,
+                parent=window,
+            ) or None
         finally:
             window.destroy()
     except ImportError as error:
@@ -34,8 +38,9 @@ def choose_directory(initial: str) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="熱舞 Online：唯讀讀取 SM／DWI／osu 歌名並產生歌曲清單；難度與 LV 由遊戲畫面確認。")
     parser.add_argument("--root", default=DEFAULT_ROOT, help="SONG 根目錄")
     parser.add_argument("--folder", action="append", type=Path, help="只掃描 SONG 內的指定資料夾；可重複使用")
@@ -49,10 +54,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.legacy_encoding:
             codecs.lookup(args.legacy_encoding)
-        selected = choose_directory(args.root) if args.choose_directory else args.root
-        if not selected:
-            print("已取消，沒有掃描或修改歌曲庫。")
-            return 0
+        if args.choose_directory:
+            selected = choose_directory(args.root)
+            if not selected:
+                print("已取消，沒有掃描或修改歌曲庫。")
+                return 0
+        else:
+            selected = args.root
+            if not selected:
+                raise ValueError("請以 --root 指定 SONG 根目錄，或使用 --choose-directory 選擇資料夾。")
         root = Path(selected).expanduser().resolve(strict=not args.library_only)
         if args.output.expanduser().resolve().is_relative_to(root):
             raise ValueError("報告不可寫入 SONG 內。")

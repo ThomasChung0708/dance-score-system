@@ -1,8 +1,6 @@
 """Search controls and paginated API totals, using only a temporary game."""
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -18,6 +16,7 @@ from dance_results.library_service import LibraryService
 from dance_results.submissions import SubmissionService
 from test_game_sync import GameFixture, external_line, official_line
 import test_round28 as receipt_fixture
+from tests._dom_runtime import require_dom_runtime
 
 
 class Buttons(HTMLParser):
@@ -36,7 +35,7 @@ class SearchControlsTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(temporary.name).resolve()
         self.fixture = GameFixture(self.base)
         self.fixture.append(
             official_line(at='2026-11-17T12:00:00Z'),
@@ -320,12 +319,7 @@ class SearchControlsTests(unittest.TestCase):
                 self.assertEqual(self.get('/api/songs', q='外部曲', lamp=lamp)['total'], total)
 
     def test_browser_clear_resets_filters_page_url_and_pending_search(self):
-        runtime = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')).parent.parent / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node'
-        node = os.environ.get('DANCE_NODE') or shutil.which('node') or str(runtime / 'bin/node.exe')
-        playwright = Path(os.environ.get('DANCE_PLAYWRIGHT') or runtime / 'node_modules/playwright')
-        if not Path(node).is_file() or not playwright.exists():
-            self.skipTest('Node/Playwright unavailable; set DANCE_NODE to the node executable '
-                          'and DANCE_PLAYWRIGHT to the playwright node package directory')
+        node, playwright = require_dom_runtime(self)
         result = subprocess.run(
             [node, str(Path(__file__).with_name('round37_search_dom.cjs')), str(playwright), self.url],
             capture_output=True, text=True, encoding='utf8', timeout=75,
