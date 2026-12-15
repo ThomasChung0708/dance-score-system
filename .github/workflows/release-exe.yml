@@ -1,0 +1,81 @@
+name: Release DanceScore.exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements-build.txt
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: python -X utf8 -m pip install --disable-pip-version-check -r requirements-build.txt
+
+      - name: Build DanceScore.exe
+        shell: pwsh
+        run: |
+          python -X utf8 -m PyInstaller --noconfirm --clean --onefile --name DanceScore `
+            --distpath dist --workpath build --specpath build `
+            --paths . `
+            --add-data "dance_results\gui_assets;dance_results/gui_assets" `
+            --exclude-module numpy --exclude-module cv2 --exclude-module PIL --exclude-module onnxruntime `
+            --exclude-module rapidocr --exclude-module windows_capture --exclude-module psutil --exclude-module tkinter `
+            packaging\DanceScore.py
+
+      - name: Verify DanceScore.exe and generate SHA-256
+        shell: pwsh
+        run: |
+          $exe = Get-Item -Path dist\DanceScore.exe -ErrorAction Stop
+          if ($exe.Length -le 0) {
+            throw 'dist/DanceScore.exe is empty.'
+          }
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONIOENCODING = 'utf-8'
+          & $exe.FullName --help | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DanceScore.exe" | Set-Content -Path dist\DanceScore.exe.sha256 -Encoding ascii
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DanceScore-exe
+          path: |
+            dist/DanceScore.exe
+            dist/DanceScore.exe.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist\DanceScore.exe dist\DanceScore.exe.sha256 --clobber
+          } else {
+            gh release create $tag dist\DanceScore.exe dist\DanceScore.exe.sha256 --title $tag --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
