@@ -1,153 +1,171 @@
-# Phase 3.5 SQLite 資料模型
+# SQLite Schema 11 資料模型
 
-應用版本 0.5.0，資料庫 schema 5，報告 JSON schema 5。預設檔案 `data/library.sqlite3`，禁止放在 SONG 內。提供歌曲庫 GUI 與手動遊戲難度編輯；沒有 OCR、成績擷取或非 HOST 人工配對介面。
+應用版本 `0.15.2`，SQLite `PRAGMA user_version = 11`（`SCHEMA_VERSION = 11`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。
+
+Schema 11 包含 13 張資料表、1 個 view（`difficulty_bests`）、7 個明確索引與 8 個觸發器。執行下列命令可重新從 `LibraryDatabase` 列出目前 schema 物件：
+
+```powershell
+@'
+import tempfile
+from pathlib import Path
+from dance_results.database import LibraryDatabase
+
+with tempfile.TemporaryDirectory() as tmp:
+	with LibraryDatabase(Path(tmp) / 'schema.sqlite3') as lib:
+		c = lib.connection
+		print('user_version:', c.execute('PRAGMA user_version').fetchone()[0])
+		for kind in ('table', 'view', 'index', 'trigger'):
+			rows = c.execute(
+				"SELECT name, tbl_name FROM sqlite_master WHERE type=? AND name NOT LIKE 'sqlite_%' ORDER BY name",
+				(kind,),
+			).fetchall()
+			print(f'{kind} ({len(rows)}):', [r[0] for r in rows])
+'@ | python -X utf8 -
+```
 
 ```mermaid
 erDiagram
     library_roots ||--o{ packs : contains
     library_roots ||--o{ songs : identifies
+    library_roots ||--o{ scan_runs : records
     packs o|--o{ songs : contains
     songs ||--o{ song_sources : title_sources
     songs ||--o{ game_difficulties : observed
     songs ||--o| official_song_sources : official_identity
     official_import_runs ||--o{ official_song_sources : provenance
     songs ||--o{ song_title_aliases : display_names
-    game_difficulties o|--o{ play_records : confirmed_later
+    songs o|--o{ play_records : uncharted_custom_result
+    game_difficulties o|--o{ play_records : confirmed_chart_result
     play_sessions ||--o| play_records : final_result
     song_sources ||--o{ source_raw_snapshots : preserves
 ```
 
-## 身分與歌曲來源
+## 資料表一覽（13 張）
 
-| 表 | 主鍵與主要欄位 | 規則 |
+### 歌曲庫與來源（7 張）
+
+| 資料表 | 主鍵與主要欄位 | 規則 |
 |---|---|---|
-| library_roots | root_id, path, path_key, root_kind | 區分 filesystem 與 official_catalog；只有前者是 SONG 磁碟目錄 |
-| packs | pack_id, root_id, name, relative_path, pack_type | 同根目錄／相對路徑唯一；pack_type 為 normal／multiplayer_download |
-| songs | song_id, pack_id, folder_name, relative_folder, latest_title, saved_title, artist, source_format, format_status | relative_folder 對應規格的 relative_path；根目錄＋相對資料夾路徑唯一 |
-| song_sources | source_id, song_id, relative_path, format, latest_sha256, saved_title, saved_subtitle, saved_artist, payload_json | 名稱／Artist／原始欄位／編碼／診斷及上次可確認值 |
-| source_raw_snapshots | snapshot_id, source_id, sha256, raw_data BLOB, reason, first_scan_id | 保留非 UTF-8 舊編碼／未知編碼原始 bytes；同來源及雜湊唯一 |
-| song_title_aliases | alias_id, song_id, display_title, source, confirmed | 遊戲畫面／人工名稱與原始 Title 分開保存；同一顯示名稱可對應不同歌曲，不可單靠歌名自動合併 |
-| scan_runs | scan_id, root_id, scopes_json, complete, report_json | 保留歷次掃描快照 |
+| `library_roots` | `root_id`, `path`, `path_key`, `created_at`, `root_kind` | `root_kind` 區分 `filesystem`（磁碟 `SONG` 根目錄或外部歌快取根）與 `official_catalog`（`official://dance_online/K`）。 |
+| `packs` | `pack_id`, `root_id`, `relative_path`, `path_key`, `name`, `pack_type` | `(root_id, path_key)` 唯一。`pack_type` 為 `normal` 或 `multiplayer_download`（`connect`）。 |
+| `songs` | `song_id`, `root_id`, `pack_id`, `relative_folder`, `folder_key`, `storage_group`, `source_type`, `latest_title`, `saved_title`, `latest_status`, `payload_json`, `is_present`, `last_seen_scan_id`, `created_at`, `folder_name`, `artist`, `source_format`, `format_status` | `(root_id, folder_key)` 唯一。`source_type` 為 `official`、`custom` 或 `unknown`。重掃與同步只更新既有資料，不使用 `DELETE` 或 `INSERT OR REPLACE`。 |
+| `song_sources` | `source_id`, `song_id`, `relative_path`, `path_key`, `format`, `latest_sha256`, `saved_title`, `saved_subtitle`, `saved_artist`, `latest_status`, `payload_json`, `is_present`, `last_seen_scan_id` | `(song_id, path_key)` 唯一。`format` 僅允許 `sm`、`dwi`、`osu`。原始欄位、編碼、診斷與上次可靠值保存於此。 |
+| `source_raw_snapshots` | `snapshot_id`, `source_id`, `sha256`, `raw_data`, `reason`, `first_scan_id` | `(source_id, sha256)` 唯一。保留非 UTF-8 舊編碼或未知編碼檔案的原始 bytes，不輸出到 HTML 或 JSON。 |
+| `song_title_aliases` | `alias_id`, `song_id`, `display_title`, `source`, `confirmed` | `(song_id, display_title, source)` 唯一。`source` 為 `game_screen` 或 `manual`。同一顯示名稱可對應多首不同歌曲。 |
+| `scan_runs` | `scan_id`, `root_id`, `started_at`, `finished_at`, `scopes_json`, `complete`, `report_json` | 保存歷次磁碟掃描的範圍、完整旗標與快照。 |
 
-SongFolder 才是歌曲單位。歌名、Artist、BPM、檔案雜湊相同都不合併不同 SongFolder。Pack／Song ID 由 SQLite 保存，重掃只更新既有路徑資料，不使用 DELETE 或 INSERT OR REPLACE。
+`SongFolder` 是自製歌曲的識別單位。歌名、Artist、BPM 或檔案雜湊相同時，不跨資料夾合併。`latest_title` 保存最新一次讀取結果（可為 `NULL`），`saved_title` 只在名稱可靠且來源一致時更新。`SM` 與 `DWI` 共存時 `source_format` 為 `NULL`、`format_status` 為 `mixed`，不拆歌。同時包含 `osu` 與 `sm` 或 `dwi` 時標記 `SOURCE_FORMAT_REVIEW` 供人工檢查。
 
-`latest_title` 是本次歌名，可能 NULL；`saved_title` 只在名稱可靠且來源顯示名一致時更新。其他欄位編碼警告不抹去可靠歌名；待確認時保留上次值。Title／Subtitle 與 Artist 原值、候選、實際欄位編碼保存於來源 payload_json；saved_artist 獨立保留上次可靠 Artist。Song.artist 暫不統合，不以作者決定歌曲身分。
+### 官方目錄（2 張）
 
-來源格式只有 sm／dwi／osu。SM＋DWI 共存保留為一般資訊，不拆歌、不因共存降低名稱可信度；混合格式 source_format=NULL、format_status=mixed，實際組合由 song_sources 得知。同時含 osu 與 SM／DWI 產生 SOURCE_FORMAT_REVIEW，供人工檢查，不選優先格式。
+| 資料表 | 主鍵與主要欄位 | 規則 |
+|---|---|---|
+| `official_import_runs` | `import_id`, `catalog_key`, `source_name`, `csv_sha256`, `encoding`, `imported_at`, `summary_json` | `(catalog_key, csv_sha256)` 唯一。記錄每次官方 `song_table.csv` 匯入來源與統計。 |
+| `official_song_sources` | `official_source_id`, `song_id`, `catalog_key`, `mode`, `file_id`, `gn`, `bpm_raw`, `raw_row_json`, `csv_record_number`, `import_id` | `song_id` 唯一，`mode` 固定為 `K`。`(catalog_key, mode, file_id, gn)` 與 `(catalog_key, mode, gn)` 皆唯一。只關聯 `source_type = 'official'`、`pack_id IS NULL` 且 `root_kind = 'official_catalog'` 的歌曲。 |
 
-connect 具有正常管理 Pack 關聯，pack_type=multiplayer_download；目前根目錄的 Pack ID 是 40。舊 39 Pack ID 不變。這是儲存／管理 Pack，不宣稱已知道原始 Pack，也不替非 HOST 成績自動配對。不同資料夾同名保持不同 Song ID；移動／改名暫不自動合併，歷史保留。
-
-## 遊戲難度與觀測值
-
-`game_difficulties` 由舊 charts 改名，chart_id 改名為 difficulty_id，既有 ID 不變。
+### 遊戲難度（1 張）
 
 | 欄位 | 規則 |
 |---|---|
-| difficulty_id | 內部穩定主鍵 |
-| song_id | 外鍵 Song，禁止刪除仍有關聯的歌曲 |
-| difficulty | 只允許 EASY／NORMAL／HARD；同 Song＋difficulty 唯一 |
-| game_level | 可 NULL，使用者手動輸入遊戲實際值或可靠遊戲畫面提供，原始 meter／Version 不得填入 |
-| level_source | manual／game_screen／official_csv 或 NULL；舊數值保留但不自動宣稱來源已確認 |
-| total_notes | 可 NULL，已知時須大於 0 |
-| notes_source | manual／game_screen／completed_judgment_sum／official_csv，未知為 NULL |
-| notes_verified | 預設 0；沒有 total_notes 時不可為 1 |
+| `difficulty_id` | 穩定主鍵（Schema 2 由舊 `charts.chart_id` 改名，既有 ID 不變）。 |
+| `song_id` | 外鍵參照 `songs(song_id)`（`ON DELETE RESTRICT`）。 |
+| `difficulty` | 只允許 `EASY`、`NORMAL`、`HARD`。`(song_id, difficulty)` 唯一。 |
+| `game_level` | 可為 `NULL`，已知時須 `>= 0`。不可直接填入 `.sm`、`.dwi` 或 `.osu` 內的難度數字。 |
+| `level_source` | 允許 `game_screen`、`manual`、`official_csv` 或 `NULL`。 |
+| `total_notes` | 可為 `NULL`，已知時須 `> 0`。 |
+| `notes_source` | 允許 `game_screen`、`completed_judgment_sum`、`manual`、`official_csv` 或 `NULL`。必須與 `total_notes` 同時為空或同時有值。 |
+| `notes_verified` | 預設 `0`。`total_notes` 為 `NULL` 時不可為 `1`。 |
 
-自製檔案匯入器不建立遊戲難度列；官方 CSV 可依有效 E／N／H 正值建立 official_csv 難度；可有零、一、二或三個已觀測難度，零列代表尚未觀測，不能斷言歌曲沒有譜面。LV、音符數沒有可靠資料時維持 NULL。重掃不改動任何遊戲觀測或成績。
+一首歌可有 0 至 3 列 `game_difficulties`。缺少難度列代表尚未觀測，不代表該譜面不存在。遊戲資料夾模式同步 `song_table.csv`、`external_song_cache.json` 或 `results.jsonl` 時，會依遊戲提供的數值建立或更新難度資料。手動編輯自製曲難度時，來源標記為 `manual`。
 
-完整音符數優先取遊戲畫面。非 HOST 只能在本人 COMPLETED 後以 P+C+B+M 作候補並保存來源。FAILED 的部分判定不能推成完整音符數。未驗證或相互矛盾的觀測不得自動覆蓋已驗證值；本期 GUI 只支援使用者手動確認寫入；後續自動觀測需保留衝突證據再確認。手動輸入音符數會設 notes_verified=1，代表使用者確認，來源仍為 manual，不表示通過 OCR 驗證。唯讀報告只把 level_source=manual／game_screen 的 LV、notes_verified=1 的總數列入已知數值。
+### 遊玩場次與正式成績（2 張）
 
-## 多人與歷史紀錄
+| 資料表 | 主鍵與主要欄位 | 規則 |
+|---|---|---|
+| `play_sessions` | `session_id`, `player_name`, `account_label`, `play_mode`, `is_host`, `source_type`, `difficulty_mode`, `local_difficulty`, `local_game_level`, `host_result_level`, `display_song_title`, `display_pack_name`, `room_status`, `player_status`, `evidence_json` | `play_mode` 為 `single` 或 `multiplayer`（單人時 `is_host` 必須為 `NULL`）。本人難度與 LV 跟 HOST 結算 LV 分開保存。 |
+| `play_records` | `record_id`, `song_id`, `session_id`, `difficulty_id`, `played_at`, `completion_status`, `perfect`, `cool`, `bad`, `miss`, `ex_score`, `max_score`, `percentage`, `lamp_status`, `total_notes`, `notes_source`, `match_status`, `validation_status`, `evidence_json`, `game_level`, `max_combo`, `game_score`, `max_difference`, `grade`, `screenshot_path`, `screenshot_sha256`, `review_id`, `review_revision`, `confirmed_at`, `confirmation_method`, `submission_hash` | 每個 `session_id` 最多一筆結果。`CHECK(match_status = 'pending' OR difficulty_id IS NOT NULL OR song_id IS NOT NULL)`。Schema 11 允許已確認的自製曲成績直接透過 `song_id` 綁定（此時 `difficulty_id IS NULL`），不須偽造目錄譜面列。 |
 
-`play_sessions` 保存每場本人暱稱、當次帳號、single／multiplayer、是否 HOST、official／custom／unknown、free／host_selected、本人難度與 LV、HOST 結算 LV、遊戲顯示歌名／Pack、房間狀態、本人狀態及 evidence_json。
+`play_records` 內建以下資料表層級檢查：
 
-本人 LV 和 HOST 結算 LV 是不同欄位；非 HOST 不可用底部 HOST LV 寫入本人 GameDifficulty。自由模式各人難度可以不同；統一難度也須保留當次模式證據。選歌畫面 Pack 黑色清單、切歌後難度／LV／顆數的觀測流程留待 OCR 階段實作。
+- `ex_score = 2 * perfect + cool`、`max_score = 2 * total_notes`、`ex_score <= max_score`。
+- `percentage` 與 `100.0 * ex_score / max_score` 誤差小於 `0.000001`。
+- `completion_status = 'FAILED'` 時 `lamp_status` 只能是 `FAILED` 或 `NULL`；`COMPLETED` 時只能是 `ACP`、`AC`、`CLEAR` 或 `NULL`。
+- `validation_status = 'verified'` 時須具備完整 P、C、B、M、`ex_score` 與合法 `lamp_status`，且正常完成時的燈號須與判定數一致（`ACP` 為 `perfect > 0` 且其餘為 0，`AC` 為 `bad = 0` 且 `miss = 0`，其餘為 `CLEAR`）。
+- 正式提交（`review_id IS NOT NULL`）只接受 `confirmation_method` 為 `manual_review`、`manual_note_exception` 或 `verified_auto`。
 
-`play_records` 保存 record_id、session_id、可空的 difficulty_id、played_at、P/C/B/M、ex_score、max_score、percentage、lamp_status、completion_status、完整總數與來源、match_status、validation_status 及 evidence_json。截圖路徑、本人結算列與原始畫面值等放 evidence_json；沒有 OCR 或截圖保存程式。
+### Schema 遷移紀錄（1 張）
 
-- 非 HOST 先保存來源未知的 Session；待配對紀錄可保持 difficulty_id=NULL、match_status=pending。確認歌曲及本人難度後才關聯，不靠歌名／HOST LV 猜配。
-- 同 Session 最多一筆結果，避免本人倒下時寫一次、整場結算再寫一次。
-- 本人已倒下但其他人存活：room_status=playing、player_status=failed_waiting；此時禁止寫最終 PlayRecord。
-- room_status=result 且本人 completed／failed 才能保存對應 COMPLETED／FAILED。GAME OVER 只看本人列；房間有結算不代表本人通關。
-- quit、disconnected、interrupted 保留 Session，不能冒充 FAILED 生成結果。更改已有結果的 Session 使其與結果矛盾也會被拒絕。
-- 結算定位本人暱稱列，順位不固定，背景人物名不可當成結算列；這是後續 OCR 的規則，本期不實作辨識。
+| 資料表 | 主鍵與主要欄位 | 規則 |
+|---|---|---|
+| `schema_migrations` | `version`, `applied_at`, `backup_path`, `audit_json` | 每個已套用版本保存一列，記錄備份路徑與遷移前後逐表雜湊稽核結果。 |
 
-數值欄位可 NULL 以保留尚未確認證據；已填值受非負、EX=2P+C、MAX=2N、百分比及完成狀態檢查。百分比保存未四捨五入的計算值，顯示規則留待後續。verified 要有完整判定、EX 與合法燈號；ACP／AC／CLEAR 與正常完成的判定數一致。FAILED 不得寫清除燈號。
+## 索引一覽（7 個）
 
-`difficulty_bests` 是查詢 view，按 difficulty_id 各自計算，避免重掃或手動修正造成快取分數失同步：
+| 索引名稱 | 資料表 | 欄位與條件 |
+|---|---|---|
+| `songs_pack_index` | `songs` | `(pack_id)` |
+| `sources_song_index` | `song_sources` | `(song_id)` |
+| `scan_runs_root_index` | `scan_runs` | `(root_id, scan_id)` |
+| `records_difficulty_index` | `play_records` | `(difficulty_id)` |
+| `aliases_song_index` | `song_title_aliases` | `(song_id)` |
+| `records_review_unique` | `play_records` | `UNIQUE (review_id) WHERE review_id IS NOT NULL` |
+| `records_played_at_index` | `play_records` | `(played_at DESC, record_id DESC)` |
 
-- 僅納入 match_status=confirmed 且 validation_status=verified。
-- highest_ex_score 僅取 COMPLETED 的最大 EX，失敗不覆蓋完成 PB。
-- best_clear_lamp 獨立取 ACP > AC > CLEAR > FAILED > UNPLAYED。
-- 暱稱／帳號不作分組，因此未來不同帳號仍共用最佳；每筆原始紀錄保留帳號。
+## 觸發器一覽（8 個）
 
-這些是資料表、限制與查詢，不代表已完成成績輸入、擷取、狀態偵測或燈號操作功能。
+| 觸發器名稱 | 資料表 | 時機 | 強制規則 |
+|---|---|---|---|
+| `record_requires_result_insert` | `play_records` | `BEFORE INSERT` | 對應的 `play_sessions` 必須為 `room_status = 'result'`，且 `player_status` 與 `completion_status` 一致（`completed` 或 `failed`）。禁止在 `failed_waiting`、`quit`、`disconnected`、`interrupted` 時寫入成績。 |
+| `record_requires_result_update` | `play_records` | `BEFORE UPDATE` | 同上，防止更新後與場次狀態矛盾。 |
+| `session_preserves_result` | `play_sessions` | `BEFORE UPDATE` | 已有 `play_records` 的場次禁止改動 `room_status` 或 `player_status` 使其與成績矛盾。 |
+| `official_source_requires_official_song` | `official_song_sources` | `BEFORE INSERT` | 只能指向 `source_type = 'official'`、`pack_id IS NULL` 且所屬根目錄為 `official_catalog` 的歌曲。 |
+| `formal_record_valid_insert` | `play_records` | `BEFORE INSERT` | 驗證正式提交（`review_id IS NOT NULL`）的判定、EX、MAX、截圖或同步雜湊、難度或自製曲身分綁定、`custom-judged-v1` 規則與跨場次判定總數衝突。 |
+| `formal_record_valid_update` | `play_records` | `BEFORE UPDATE` | 與 `formal_record_valid_insert` 相同的正式提交驗證。 |
+| `formal_record_immutable` | `play_records` | `BEFORE UPDATE` | `OLD.review_id IS NOT NULL` 時禁止任何更新，確保正式成績不可改寫。 |
+| `formal_record_preserve` | `play_records` | `BEFORE DELETE` | `OLD.review_id IS NOT NULL` 時禁止刪除，確保正式成績永久保留。 |
 
-## 編碼
+## `difficulty_bests` View
 
-UTF-8／UTF-8 BOM，以及既有 UTF-16 BOM 可直接解碼。CP932、Big5、CP950 可透過 `--legacy-encoding` 明確指定（建議搭配 `--folder`）。不以候選解碼能成功作為語言已正確的證明。
+`difficulty_bests` 在查詢時即時計算各譜面的最高 EX（`highest_ex_score`）與最佳燈號（`best_clear_lamp`），不在資料表內快取彙總結果：
 
-整檔嚴格解碼失敗時，保留 raw_data／SHA-256 與錯誤 offset，逐欄位嚴格讀取 Title／Subtitle／Artist。已有效的 UTF-8 名稱優先保留，其他欄位不因舊編碼而使其遺失。欄位編碼、原始欄位 hex、多種候選及人工確認旗標都在 payload_json；不自選 CP932／Big5。明確指定舊編碼也不取代已知 UTF-8 名稱。私用區／替代字元疑點保留原值但不覆寫 saved_title／saved_artist。BLOB 不輸出到 HTML／JSON。
+- 涵蓋所有 `game_difficulties` 列，並聯集 Schema 11 以 `play_records.song_id` 直接綁定自製曲（`difficulty_id IS NULL`、`evidence_json` 含 `EASY`、`NORMAL` 或 `HARD`）且尚無對應 `game_difficulties` 列的譜面。
+- `highest_ex_score` 與 `best_clear_lamp` 完全獨立計算。具備完整 EX 算術與身分證據的 `FAILED` 紀錄可以刷新 `highest_ex_score`，不影響清除燈號。
+- `best_clear_lamp` 依 `ACP > AC > CLEAR > FAILED > UNPLAYED` 排序。`lamp_status IS NULL`（例如基準衝突待確認）不參與燈號排名。
+- `evidence_json` 中 `$.comparison.eligible = 0` 的紀錄（例如同譜面出現不同判定總數）暫停計入最佳成績與燈號。
+- 正式制度（`scoring_version` 為 `iidx-v1`、`iidx-v2-independent-max` 或 `custom-judged-v1`）一旦存在已驗證紀錄，該譜面不再使用無 `review_id` 的早期舊資料回退。
+- 最佳成績與燈號跨暱稱與帳號共用。每筆 `play_sessions` 仍保留原始 `player_name` 與 `account_label`。
 
-## 安全 migration 1 → 2
+## 計分制度與遊戲資料夾同步
 
-1. 檢查 application_id、schema、quick_check、foreign_key_check。不支援版本停止，不清空。
-2. BEGIN IMMEDIATE 鎖住其他寫入者。
-3. 用獨立唯讀來源連線與 SQLite backup API 建立 `data/backups/*.pre-v2.*.sqlite3`；比對既有識別／歌名／來源／掃描快照雜湊及完整性。
-4. 同一交易改名及新增資料結構、回填格式欄位；不改既有 ID、不建立難度或成績。
-5. 前後稽核一致、完整性檢查通過才寫 schema_migrations 及 user_version=2 並提交；例外含中止均回滾。
+- 遊戲資料夾模式由 `dance_results/game_sync.py` 讀取 `song_table.csv`、`external_song_cache.json` 與所選角色的 `results.jsonl`。每行成績以 SHA-256 去重，使用 `confirmation_method = 'verified_auto'` 寫入 `play_sessions` 與 `play_records`，經過完整的 Schema 11 觸發器與不可變保護。
+- `custom-judged-v1` 在正常完成時以 `judged_total = perfect + cool + bad + miss` 計算自訂 `max_score = 2 * judged_total`，並以 `ex_score = 2 * perfect + cool` 計分。`FAILED` 不以部分判定推算完整 MAX。
+- 同一批次有新成績匯入前會建立並驗證 `data/backups/library.pre-game-sync.*.sqlite3` 備份。正式提交前會建立 `pre-submit` 備份。兩類備份皆自動保留最新 10 份。
 
-空資料庫初始化至 schema 5；schema 1、2、3、4 可依序安全遷移，既有庫每一步先驗證備份。唯讀入口遇舊 schema 只提示，不進行 migration。再次開啟 schema 5 不重跑遷移。
+## Migration 歷程（Schema 1 至 11）
 
-本機實際遷移結果另存 `data/phase25-migration-result.json`，二次重掃驗證在 `data/phase25-rescan-result.json`。還原時關閉程式，另行保存當前庫後，使用已驗證的備份；不要在程式開啟時覆蓋資料庫。
+新建立的空資料庫在 `LibraryDatabase.__init__` 中從 Schema 1 依序套用全部遷移至 Schema 11。既有資料庫開啟時會依序逐版升級，每一步皆在獨立交易內執行：
 
-## 重掃交易與未找到來源
+1. 檢查 `PRAGMA application_id`、`PRAGMA user_version`、`PRAGMA quick_check` 與 `PRAGMA foreign_key_check`。不支援的版本立即停止，不覆寫或重建。
+2. 執行 `BEGIN IMMEDIATE` 鎖定寫入，並從獨立唯讀連線以 SQLite backup API 建立並驗證備份。
+3. 執行 DDL 與資料遷移，以遷移前後逐表資料雜湊稽核確認既有 ID 與歷史資料未遭意外修改。
+4. 完整性檢查通過後寫入 `schema_migrations` 與新的 `PRAGMA user_version` 並提交。任何錯誤（包含中斷）一律回滾。唯讀開啟（`read_only=True`）遇到舊版 schema 時只報錯提示，不執行遷移。
 
-一次掃描在單一交易登錄掃描 → 更新歌曲與來源 → 保存舊編碼 bytes → 必要時標記未找到 → 保存快照。任一步失敗全部回滾。
+| 遷移 | 備份前綴 | 主要變更 |
+|---|---|---|
+| `1 -> 2` | `pre-v2` | `charts` 改名為 `game_difficulties`（`chart_id` 改名為 `difficulty_id`），新增 `song_title_aliases`、`source_raw_snapshots`、`play_sessions`、`play_records`、`schema_migrations`、`difficulty_bests` view 與場次結果觸發器。 |
+| `2 -> 3` | `pre-v3` | 新增 `packs.pack_type`（掛接 `connect` 為 `multiplayer_download`）與 `song_sources.saved_artist`。 |
+| `3 -> 4` | `pre-v4` | 重建 `game_difficulties` 以在 `level_source` 與 `notes_source` 加入 `manual`，保留既有 ID 與所有歷史。 |
+| `4 -> 5` | `pre-v5` | 新增 `library_roots.root_kind`、`official_import_runs`、`official_song_sources` 與 `official_source_requires_official_song` 觸發器，並擴充 `game_difficulties` 接受 `official_csv`。 |
+| `5 -> 6` | `pre-v6` | 為 `play_records` 新增正式提交快照欄位（`game_level`、`max_combo`、`game_score`、`max_difference`、`grade`、`screenshot_path`、`screenshot_sha256`、`review_id`、`review_revision`、`confirmed_at`、`confirmation_method`、`submission_hash`），新增 `records_review_unique`、`records_played_at_index` 與 4 個正式提交觸發器。 |
+| `6 -> 7` | `pre-v7` | 更新正式驗證觸發器與 `difficulty_bests`，支援 `manual_note_exception` 與 `verified_auto`。 |
+| `7 -> 8` | `pre-v8` | 將已確認判定與獨立驗證的 MAX 分離，更新正式驗證觸發器與 `difficulty_bests`，既有紀錄與最佳值不變。 |
+| `8 -> 9` | `pre-v9` | 加入 `custom-judged-v1` 自訂 MAX 驗證與跨場次判定總數衝突保護，依計分制度隔離最佳排名。 |
+| `9 -> 10` | `pre-v10-independent-bests` | 改寫 `difficulty_bests` 使最高 EX 與最佳燈號完全獨立，允許具備完整 EX 證據的 `FAILED` 刷新 EX。 |
+| `10 -> 11` | `pre-v11-song-results` | 重建 `play_records` 新增可空外鍵 `song_id`，放寬 `CHECK` 允許無目錄譜面的自製曲確認成績，並更新正式驗證觸發器與 `difficulty_bests`。 |
 
-只有未中止、無目錄讀取錯誤且沒有略過連結的掃描，才標記指定範圍未找到的來源。指定資料夾掃描不影響其他 Pack，未遞迴的深層來源不誤標缺失。未找到只設 is_present=0，保留身分、難度與歷史；同路徑再次出現恢復原 ID。
+## 編碼與重掃交易規則
 
-`--library-only` 唯讀讀取，不開歌曲檔、不新增掃描；可能包含不同次掃描的資料。快取不能當新掃描結果重新匯入。
-
-## 安全 migration 2 → 3
-
-先 BEGIN IMMEDIATE，再從獨立唯讀連線用 SQLite backup API 保存 pre-v3 備份並核對。僅新增 packs.pack_type（normal／multiplayer_download）與 song_sources.saved_artist；不重建表、不清空資料。
-
-依已存 Song 相對路徑的第一層辨識 connect，建立／重用每個根目錄的唯一 connect Pack 並掛接。原有 Pack ID、全部 Song／Source ID、Title／Subtitle／路徑及歷史不變；只有 connect 的 pack_id 是預期變動。現有 raw snapshots、別名、Session／Record／難度資料也納入前後稽核。全部一致且完整性／外鍵檢查通過後才提交 user_version=3；失敗回滾。
-
-唯讀載入直接從 Pack 外鍵取得管理 Pack，避免舊 JSON 中的 pack_name=NULL 使 connect 再顯示未知；歷史 scan_runs 原文不改。新增下載依原路徑建立新 Song；兩次重掃、暫時缺失及恢復皆不重建身分。
-
-正式庫遷移紀錄：data/phase25-final-migration-result.json。兩次重掃、全部 ID／名稱／路徑及來源 SHA-256 核對：data/phase25-final-verification.json。本階段未開始 GUI 或 OCR。
-
-## 安全 migration 3 → 4 與 GUI 寫入
-
-新增 `manual` 作為 level_source／notes_source 的合法值。由於 SQLite CHECK 無法原地修改，交易內建立相同欄位的新表、複製 game_difficulties、替換並還原索引、trigger 及 view。外鍵只在此獨立交易期間暫停；前後執行完整性與外鍵檢查，finally 恢復外鍵 enforcement。失敗全部回滾。
-
-先取得 BEGIN IMMEDIATE 寫入鎖，從獨立唯讀連線建立並驗證 pre-v4 SQLite 備份。所有使用者資料表（含 bytes、歷史、舊 migration 紀錄）的每一列前後雜湊必須完全相等，才新增 migration 4 紀錄及提交。已有 difficulty_id 與 play_records 外鍵保持原值；測試含非空歷史、額外外鍵、索引、view 及晚期失敗回滾。
-
-GUI 本機服務只綁定 127.0.0.1，所有 API 檢查工作階段 token、Host 與 Origin。手動儲存在 BEGIN IMMEDIATE 中核對 root_id＋song_id＋relative_folder＋難度版本 token，再以同 Song／difficulty 的唯一鍵 upsert，不用歌名定位。沒有難度列時只回傳三張空白顯示卡，不建立資料。空值保存為 NULL；清空音符數同時清除來源與 notes_verified。每次以短生命週期 SQLite 連線提交，重啟服務後讀回資料。
-
-增量掃描沿用 scan_library＋LibraryDatabase.sync，與手動儲存互斥。歌曲查詢快取依 DB／WAL 時間與大小失效；完成掃描後明確清除快取。搜尋 NFKC／casefold 僅用於搜尋與排序，原始名稱不改寫。每次最多回傳 100 筆，GUI 每頁 60 筆，避免將全庫渲染成 DOM。
-
-0.4.1 的 DWI 基本 BPM 保存於既有來源 payload_json 的 source_bpm／source_bpm_fields（原字串與完整候選），不新增資料表或 schema migration。不解析 CHANGEBPM 或譜面。不同 BPM 候選或缺少分號只保留資訊，不使可靠 Title 失效。舊 payload 缺欄位時讀為未知；下次增量重掃才補入，Song／Source ID 保持原值。
-
-## Phase 4 時間與匹配提案（未執行）
-
-schema 4 尚無歌曲時間欄位。建議在 game_difficulties 加 duration_seconds、duration_source、duration_verified，使時間與同一 difficulty_id 的遊戲 LV／音符數對應；不在 Song 存一個未確認跨難度共用的時間。未確認時秒數／來源為 NULL、verified=0，不從原始音樂或譜面推算回填。只新增欄位，不改既有 Song／Difficulty ID 或歷史外鍵。
-
-現有 play_records.difficulty_id／match_status／evidence_json 能保存人工關聯與確認來源，但尚無自動驗證六項條件的匹配器。未來只有 Pack、可靠歌名、本人難度、LV、完整音符數及經確認時間全部一致且候選唯一，才可自動綁定；否則 pending 及人工選擇。原始 Title／別名只作名稱對應，不足以確認譜面。
-
-完整調查、JOINT 的實際 Song ID、時間欄位限制與後續測試規格見 [PHASE4_MATCHING_SPEC.md](PHASE4_MATCHING_SPEC.md)。時間欄位尚未 migration；官方匯入已另於 schema 5 實作，沒有加入 OCR。
-
-## Schema 5 官方來源
-
-library_roots 新增 root_kind，舊列預設 filesystem。官方根為 official_catalog、固定邏輯命名空間 official://dance_online/K，不是可掃描磁碟目錄。官方 Song 保持 source_type=official、pack_id=NULL、folder_name=NULL、source_format=NULL；relative_folder／folder_key 僅為相容既有 NOT NULL 的內部邏輯鍵，不冒充實體 SongFolder。40 個實體 Pack 不增加。
-
-新增 official_import_runs（來源檔名／路徑、SHA-256、編碼、匯入時間及結果統計）及 official_song_sources（官方來源主鍵、唯一 song_id、catalog_key、mode=K、原始 file_id／gn／bpm、原始 K 列 JSON、記錄序號及批次外鍵）。唯一鍵為 catalog＋mode＋file_id＋gn，另限制同 catalog／mode 的 gn 唯一；file_id 本身不設唯一。T／空白不建立來源、Song 或難度。
-
-既有 song_sources 仍只保存 sm／dwi／osu，原 2,930 個 ID 不動。official_source_id 是另一個 ID 空間。GUI Sources 合計兩類，API 另提供 file_source_count／official_source_count，以免把官方來源誤當檔案譜面。
-
-game_difficulties 只擴充 level_source／notes_source CHECK 接受 official_csv，透過保留 ID 的表替換還原原索引、trigger、view。所有舊資料欄位前後完整投影稽核相等，才新增 migration 紀錄與提交。外鍵檢查與 enforcement 均恢復。
-
-官方匯入是獨立交易；先核對身份與全部衝突，再 SQLite backup API 驗證備份，使用 INSERT 建立新 Song／官方來源／有效難度，不用 REPLACE，不 UPDATE 或 DELETE 舊資料。以原有列的 rowid 範圍核對逐表完整雜湊，確保任意既有難度、歷史及快照不變。相同 CSV／相同行內容重匯為 no-op；來源內容變動、身份變動、既有難度衝突則整批停止。
-
-schema migration 與匯入為兩個安全交易：若 migration 已提交而後續匯入失敗，schema 可以保持 5，但歌曲匯入完全回滾，所有既有資料保留。原始 CSV 只讀，未匯入時間欄位，無 OCR 依賴。
+- 歌曲檔案掃描直接支援 UTF-8、UTF-8 BOM 與 UTF-16 BOM。CP932、Big5 與 CP950 僅在使用 `--legacy-encoding` 明確指定時套用，不自動猜測。
+- 整檔解碼失敗時，原始 bytes 保存於 `source_raw_snapshots`，並逐欄位嚴格讀取 Title、Subtitle 與 Artist。有效的 UTF-8 名稱優先保留，不被舊編碼覆蓋。
+- 單次掃描在一個 `BEGIN IMMEDIATE` 交易內完成登錄 `scan_runs`、更新 `songs` 與 `song_sources`、保存原始快照與標記缺失，任一步失敗全部回滾。
+- 只有未中止、無目錄讀取錯誤且未略過連結的完整掃描，才會將範圍內消失的來源標記為 `is_present = 0`。標記缺失不刪除歌曲身分、難度或遊玩紀錄。相同路徑再次出現時恢復原 ID。
