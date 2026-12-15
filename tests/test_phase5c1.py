@@ -8,7 +8,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import test_result_review as fixture
-import test_submissions as submit_fixture
+import test_ocr_submission_flow as submit_fixture
+import test_submissions as migration_fixture
 import test_phase5c as auto_fixture
 from dance_results.scoring import calculate as _calculate
 from functools import partial
@@ -185,7 +186,7 @@ class ResultPriorityTests(unittest.TestCase):
                 db.execute('INSERT INTO play_records('+','.join(record)+') VALUES('+','.join('?'for _ in record)+')',tuple(record.values()))
 
     def test_legacy_max_and_bests_remain_immutable_across_v8_migration(self):
-        fixture_db=submit_fixture.SubmissionMigrationTests();fixture_db.setUp()
+        fixture_db=migration_fixture.SubmissionMigrationTests();fixture_db.setUp()
         try:
             with closing(sqlite3.connect(fixture_db.path)) as db:
                 from dance_results.migrations_v6 import migrate_v5
@@ -199,7 +200,7 @@ class ResultPriorityTests(unittest.TestCase):
         finally:fixture_db.tearDown()
 
     def test_v8_failed_migration_rolls_back_to_v7(self):
-        fixture_db=submit_fixture.SubmissionMigrationTests();fixture_db.setUp()
+        fixture_db=migration_fixture.SubmissionMigrationTests();fixture_db.setUp()
         try:
             with closing(sqlite3.connect(fixture_db.path)) as db:
                 from dance_results.migrations_v6 import migrate_v5
