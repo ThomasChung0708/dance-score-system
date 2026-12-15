@@ -117,12 +117,116 @@ function progressHistory({songId,difficulty='HARD'}={}){
  chart.addEventListener('change',()=>{offset=0;load();});sort.addEventListener('change',()=>{offset=0;load();});prev.addEventListener('click',()=>{offset=Math.max(0,offset-20);load();});next.addEventListener('click',()=>{offset+=20;load();});queueMicrotask(load);return section;
 }
 function receiptKey(r){return [r.catalog_path||(r.evidence&&r.evidence.review&&r.evidence.review.catalog_path),r.session_id,r.review_id,r.record_id].join('|');}
+const CELEBRATED_PREFIX = 'dance-celebrated:';
+const CELEBRATED_ORDER_KEY = 'dance-celebrated-order';
+const MAX_CELEBRATED = 200;
+function isQuotaError(error) {
+ return Boolean(error) && (
+  error.name === 'QuotaExceededError' ||
+  error.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+  error.code === 22 ||
+  error.code === 1014
+ );
+}
+function listCelebratedKeys() {
+ const keys = [];
+ for (let i = 0; i < localStorage.length; i += 1) {
+  const storageKey = localStorage.key(i);
+  if (storageKey && storageKey.startsWith(CELEBRATED_PREFIX)) {
+   keys.push(storageKey.slice(CELEBRATED_PREFIX.length));
+  }
+ }
+ return keys;
+}
+function loadCelebratedOrder() {
+ const existing = listCelebratedKeys();
+ const existingSet = new Set(existing);
+ let stored = [];
+ const raw = localStorage.getItem(CELEBRATED_ORDER_KEY);
+ if (raw) {
+  try {
+   const parsed = JSON.parse(raw);
+   if (Array.isArray(parsed)) stored = parsed;
+  } catch (_e) {}
+ }
+ const tracked = [];
+ const trackedSet = new Set();
+ for (const key of stored) {
+  if (typeof key === 'string' && existingSet.has(key) && !trackedSet.has(key)) {
+   tracked.push(key);
+   trackedSet.add(key);
+  }
+ }
+ const untracked = existing.filter(key => !trackedSet.has(key));
+ return untracked.concat(tracked);
+}
+function saveCelebratedOrder(order) {
+ if (!order.length) {
+  localStorage.removeItem(CELEBRATED_ORDER_KEY);
+  return;
+ }
+ while (order.length) {
+  try {
+   localStorage.setItem(CELEBRATED_ORDER_KEY, JSON.stringify(order));
+   return;
+  } catch (error) {
+   if (!isQuotaError(error)) return;
+   const evicted = order.shift();
+   localStorage.removeItem(CELEBRATED_PREFIX + evicted);
+  }
+ }
+ try {
+  localStorage.removeItem(CELEBRATED_ORDER_KEY);
+ } catch (_e) {}
+}
+function pruneCelebrated(order, limit = MAX_CELEBRATED) {
+ let pruned = false;
+ while (order.length > limit) {
+  const oldest = order.shift();
+  localStorage.removeItem(CELEBRATED_PREFIX + oldest);
+  pruned = true;
+ }
+ return pruned;
+}
+function rememberCelebrated(key) {
+ const storageKey = CELEBRATED_PREFIX + key;
+ if (localStorage.getItem(storageKey)) return false;
+ const order = loadCelebratedOrder();
+ pruneCelebrated(order, MAX_CELEBRATED - 1);
+ let written = false;
+ while (!written) {
+  try {
+   localStorage.setItem(storageKey, '1');
+   written = true;
+  } catch (error) {
+   if (!isQuotaError(error) || !order.length) break;
+   const evicted = order.shift();
+   localStorage.removeItem(CELEBRATED_PREFIX + evicted);
+  }
+ }
+ if (written) order.push(key);
+ saveCelebratedOrder(order);
+ return true;
+}
+try {
+ const initialOrder = loadCelebratedOrder();
+ if (pruneCelebrated(initialOrder)) {
+  saveCelebratedOrder(initialOrder);
+ } else if (!initialOrder.length && localStorage.getItem(CELEBRATED_ORDER_KEY) !== null) {
+  localStorage.removeItem(CELEBRATED_ORDER_KEY);
+ }
+} catch (_e) {}
 const seen=new Set();
 const notificationQueue=[];
-function notify(record,{idempotent=false}={}){
- const key=receiptKey(record);if(idempotent||seen.has(key))return false;try{if(localStorage.getItem('dance-celebrated:'+key))return false;localStorage.setItem('dance-celebrated:'+key,'1');}catch(_e){}seen.add(key);
+function notify(record, {idempotent = false} = {}) {
+ const key = receiptKey(record);
+ if (idempotent||seen.has(key)) return false;
+ try {
+  if (!rememberCelebrated(key)) return false;
+ } catch (_e) {}
+ seen.add(key);
  notificationQueue.push(record);
- if(notificationQueue.length===1)showNotification();
+ if (notificationQueue.length === 1) showNotification();
  return true;
 }
 function showNotification(){
