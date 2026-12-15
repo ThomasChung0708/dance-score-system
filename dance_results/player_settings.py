@@ -7,6 +7,8 @@ import threading
 
 from .library_service import LibraryError
 
+DEFAULT_PLAYER_NAME = 'TC'
+
 
 class PlayerSettings:
     def __init__(self, path):
@@ -15,9 +17,19 @@ class PlayerSettings:
 
     def get(self):
         with self.lock:
-            if not self.path.exists():
-                return 'TC'
-            return json.loads(self.path.read_text(encoding='utf8'))['player_name']
+            try:
+                data = json.loads(self.path.read_text(encoding='utf8'))
+                if not isinstance(data, dict):
+                    return DEFAULT_PLAYER_NAME
+                name = data['player_name']
+            except (OSError, ValueError, KeyError, TypeError):
+                return DEFAULT_PLAYER_NAME
+            if not isinstance(name, str):
+                return DEFAULT_PLAYER_NAME
+            stripped = name.strip()
+            if not stripped or len(stripped) > 64:
+                return DEFAULT_PLAYER_NAME
+            return stripped
 
     def set(self, name):
         if not isinstance(name, str) or not name.strip() or len(name) > 64:

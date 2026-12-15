@@ -13,10 +13,16 @@ from .monitor_tracking import fingerprint, utc
 from .ocr_matching import normalize
 from .scoring import calculate, percentage_display
 from .sqlite_safety import verified_backup, check_integrity, prune_backups
-from .achievements import progress_for_songs, feedback
+from .achievements import (
+    CHUNK_SIZE,
+    comparisons_for_songs,
+    empty_comparison,
+    feedback,
+    progress_for_songs,
+)
 from .note_review import result_time
 from .result_consistency import screen_catalog, observation, screen_totals, validate, selection_is_reference
-from .songs import catalog_display_title, evidence_titles, record_display_title, record_display_artist
+from .songs import catalog_display_title, display_title, evidence_titles, record_display_artist
 from .play_counts import SONG_ID, DIFFICULTY, JOINS, song_counts, ranked_songs, unbound_record_ids
 
 def basis_is_custom(score):return score.get('max_policy')=='custom-judged-v1'
@@ -377,6 +383,18 @@ class SubmissionService:
         finally:self.library._write_lock.release()
 
     @staticmethod
+    def _update_summary_from_row(row):
+        from .performance import update_summary
+
+        raw_feedback = row['feedback_json']
+        fb = json.loads(raw_feedback) if isinstance(raw_feedback, str) else None
+        return update_summary(
+            {'ex_score': row['ex_score'], 'lamp_status': row['lamp_status']},
+            fb,
+            eligible=bool(row['eligible']),
+        )
+
+    @staticmethod
     def _update_summary(db, record_id):
         """Use the saved evidence and EX eligibility without loading full details."""
         from .bests_policy import VERIFIED_EX
@@ -396,114 +414,278 @@ class SubmissionService:
         )
 
     @staticmethod
-    def _record(db,record_id,*,include_evidence=True):
+    def _records(db, record_ids, *, include_evidence=True):
+        if not record_ids:
+            return []
+        from .bests_policy import VERIFIED_EX
+        from .performance import score_status, update_summary
+
         identity = SONG_ID
-        row=db.execute('SELECT r.*,'+identity+' AS bound_song_id,COALESCE(d.difficulty,ps.local_difficulty) AS difficulty,s.saved_title,s.latest_title,s.relative_folder,s.source_type,p.name AS pack_name,ps.player_name,ps.play_mode,ps.display_song_title '
-            'FROM play_records r JOIN play_sessions ps ON ps.session_id=r.session_id LEFT JOIN game_difficulties d ON d.difficulty_id=r.difficulty_id '
-            'LEFT JOIN songs s ON s.song_id='+identity+' LEFT JOIN packs p ON p.pack_id=s.pack_id WHERE r.record_id=?',(record_id,)).fetchone()
-        if row is None:raise LibraryError('找不到成績。',404)
-        result=dict(row);evidence=json.loads(result.pop('evidence_json'))
-        result['song_id'] = result.pop('bound_song_id')
-        result['title'] = record_display_title(
-            db, evidence, (evidence.get('song') or {}).get('song_id') or result['song_id'],
-            result.pop('display_song_title'))
-        result.pop('saved_title',None);result.pop('latest_title',None)
-        snapshot=evidence.get('song') or {}
-        result['artist'] = record_display_artist(evidence)
-        for key in ('pack_name','source_type'):
-            if key in snapshot:result[key]=snapshot[key]
-        if not db.execute('SELECT 1 FROM songs WHERE song_id=?', (result['song_id'],)).fetchone():
-            result['song_id'] = None
-        if snapshot.get('relative_folder') is not None:result['relative_folder']=snapshot['relative_folder']
-        if (evidence.get('values') or {}).get('difficulty'):result['difficulty']=evidence['values']['difficulty']
-        result['display']=(f"MAX -{result['max_difference']}" if result.get('max_difference') is not None and result['max_difference']<=150
-                           else percentage_display(result['ex_score'],result['max_score']))
-        result['max_policy']=evidence.get('scoring_version');result['comparison']=evidence.get('comparison');result['lamp_verification']=evidence.get('lamp_verification');result['max_label']='本系統自訂 MAX' if result['max_policy']=='custom-judged-v1' else '歷史／另行驗證 MAX'
-        result['max_status']=('confirmed' if evidence.get('max_basis_verification',{}).get('verified') else 'legacy_basis_unreviewed') if result['max_score'] is not None else 'unconfirmed'
-        result['note_sources']=evidence.get('note_sources',{})
-        result['max_basis_notes']=evidence.get('note_sources',{}).get('max_basis_notes')
-        result['catalog_total_notes']=result['note_sources'].get('catalog_total_notes',result['note_sources'].get('database_total_notes'))
-        result['judged_total']=sum(result[k] for k in ('perfect','cool','bad','miss')) if all(type(result[k]) is int for k in ('perfect','cool','bad','miss')) else None
-        from .score_comparison import comparison
-        current_comparison=comparison(db,result.get('song_id'),result.get('difficulty'))
-        result['comparison_at_submission']=result.get('comparison')
-        result['comparison']=current_comparison
-        result['achievement_feedback']=evidence.get('achievement_feedback')
-        result['warnings']=evidence.get('warnings', [])
-        result['full_notes_source']=evidence.get('full_notes_source')
-        if evidence.get('notes_source') == 'result_screen_judged_sum':
-            result['storage_notes_source'] = result['notes_source']
-            result['notes_source'] = evidence['notes_source']
-        result['note_exception']=evidence.get('note_exception')
-        result['lamp_pending']=result['lamp_status'] is None
-        result['played_at_source']=evidence.get('played_at_source')
-        result['played_at_verified']=bool(result['played_at_source'])
-        from .performance import score_status
-        result['update_summary']=SubmissionService._update_summary(db,record_id)
-        result['score_status']=score_status(result)
-        if include_evidence:result['evidence']=evidence
-        return result
+        raw_by_id = {}
+        unique_ids = list(dict.fromkeys(record_ids))
+        for start in range(0, len(unique_ids), CHUNK_SIZE):
+            batch = unique_ids[start:start + CHUNK_SIZE]
+            marks = ','.join('?' for _ in batch)
+            for row in db.execute(
+                'SELECT r.*,'
+                + identity
+                + ' AS bound_song_id,COALESCE(d.difficulty,ps.local_difficulty) AS difficulty,'
+                's.saved_title,s.latest_title,s.relative_folder,s.source_type,'
+                'p.name AS pack_name,ps.player_name,ps.play_mode,ps.display_song_title,'
+                '(' + VERIFIED_EX + ') AS verified_ex_eligible '
+                'FROM play_records r JOIN play_sessions ps ON ps.session_id=r.session_id '
+                'LEFT JOIN game_difficulties d ON d.difficulty_id=r.difficulty_id '
+                'LEFT JOIN songs s ON s.song_id=' + identity
+                + ' LEFT JOIN packs p ON p.pack_id=s.pack_id '
+                'WHERE r.record_id IN (' + marks + ')',
+                batch,
+            ):
+                raw_by_id[row['record_id']] = dict(row)
+
+        prepared = []
+        needed_song_ids = set()
+        title_song_ids = set()
+        for record_id in record_ids:
+            raw = raw_by_id.get(record_id)
+            if raw is None:
+                raise LibraryError('找不到成績。', 404)
+            result = dict(raw)
+            verified_ex = bool(result.pop('verified_ex_eligible'))
+            evidence = json.loads(result.pop('evidence_json'))
+            bound_song_id = result.pop('bound_song_id')
+            display_song_title = result.pop('display_song_title')
+            result.pop('saved_title', None)
+            result.pop('latest_title', None)
+            snapshot = evidence.get('song') or {}
+            saved_title = snapshot.get('saved_title')
+            title_song_id = snapshot.get('song_id') or bound_song_id
+            if bound_song_id is not None:
+                needed_song_ids.add(bound_song_id)
+            if not (isinstance(saved_title, str) and saved_title.strip()) and title_song_id is not None:
+                needed_song_ids.add(title_song_id)
+                title_song_ids.add(title_song_id)
+            prepared.append((result, evidence, verified_ex, bound_song_id, display_song_title, title_song_id))
+
+        songs_by_id = {}
+        sorted_song_ids = sorted(needed_song_ids)
+        for start in range(0, len(sorted_song_ids), CHUNK_SIZE):
+            batch = sorted_song_ids[start:start + CHUNK_SIZE]
+            marks = ','.join('?' for _ in batch)
+            for row in db.execute('SELECT * FROM songs WHERE song_id IN (' + marks + ')', batch):
+                songs_by_id[row['song_id']] = dict(row)
+
+        def _nonempty(value):
+            return value.strip() if isinstance(value, str) else ''
+
+        untitled_song_ids = sorted(
+            sid
+            for sid in title_song_ids
+            if sid in songs_by_id
+            and not any(_nonempty(songs_by_id[sid].get(key)) for key in ('saved_title', 'latest_title', 'title'))
+        )
+        sources_by_song_id = {}
+        for start in range(0, len(untitled_song_ids), CHUNK_SIZE):
+            batch = untitled_song_ids[start:start + CHUNK_SIZE]
+            marks = ','.join('?' for _ in batch)
+            for row in db.execute(
+                'SELECT song_id,format,saved_title,payload_json FROM song_sources '
+                'WHERE song_id IN (' + marks + ') ORDER BY song_id,source_id',
+                batch,
+            ):
+                sources_by_song_id.setdefault(row['song_id'], []).append(dict(row))
+
+        comp_song_ids = set()
+        for _, _, _, bound_song_id, _, _ in prepared:
+            if bound_song_id in songs_by_id:
+                comp_song_ids.add(bound_song_id)
+        comparisons = comparisons_for_songs(db, comp_song_ids)
+
+        records = []
+        for result, evidence, verified_ex, bound_song_id, display_song_title, title_song_id in prepared:
+            result['song_id'] = bound_song_id if bound_song_id in songs_by_id else None
+            snapshot = evidence.get('song') or {}
+            if _nonempty(snapshot.get('saved_title')):
+                result['title'] = _nonempty(snapshot['saved_title'])
+            else:
+                observed = (display_song_title, *evidence_titles(evidence))
+                title_song = songs_by_id.get(title_song_id) if title_song_id is not None else None
+                catalog_title = (
+                    display_title(title_song, sources_by_song_id.get(title_song_id, ()), observed_titles=observed)
+                    if title_song is not None
+                    else None
+                )
+                result['title'] = (
+                    catalog_title
+                    or display_title(snapshot or None, observed_titles=observed)
+                    or _nonempty(display_song_title)
+                    or next((t for t in evidence_titles(evidence) if _nonempty(t)), None)
+                    or _nonempty((evidence.get('values') or {}).get('title'))
+                    or '歌曲待確認'
+                )
+            result['artist'] = record_display_artist(evidence)
+            for key in ('pack_name', 'source_type'):
+                if key in snapshot:
+                    result[key] = snapshot[key]
+            if snapshot.get('relative_folder') is not None:
+                result['relative_folder'] = snapshot['relative_folder']
+            if (evidence.get('values') or {}).get('difficulty'):
+                result['difficulty'] = evidence['values']['difficulty']
+            result['display'] = (
+                f"MAX -{result['max_difference']}"
+                if result.get('max_difference') is not None and result['max_difference'] <= 150
+                else percentage_display(result['ex_score'], result['max_score'])
+            )
+            result['max_policy'] = evidence.get('scoring_version')
+            result['comparison'] = evidence.get('comparison')
+            result['lamp_verification'] = evidence.get('lamp_verification')
+            result['max_label'] = (
+                '本系統自訂 MAX' if result['max_policy'] == 'custom-judged-v1' else '歷史／另行驗證 MAX'
+            )
+            result['max_status'] = (
+                'confirmed' if evidence.get('max_basis_verification', {}).get('verified') else 'legacy_basis_unreviewed'
+            ) if result['max_score'] is not None else 'unconfirmed'
+            result['note_sources'] = evidence.get('note_sources', {})
+            result['max_basis_notes'] = evidence.get('note_sources', {}).get('max_basis_notes')
+            result['catalog_total_notes'] = result['note_sources'].get(
+                'catalog_total_notes', result['note_sources'].get('database_total_notes')
+            )
+            result['judged_total'] = (
+                sum(result[k] for k in ('perfect', 'cool', 'bad', 'miss'))
+                if all(type(result[k]) is int for k in ('perfect', 'cool', 'bad', 'miss'))
+                else None
+            )
+            comp_key = (result.get('song_id'), result.get('difficulty'))
+            current_comparison = copy.deepcopy(comparisons.get(comp_key) or empty_comparison())
+            result['comparison_at_submission'] = result.get('comparison')
+            result['comparison'] = current_comparison
+            result['achievement_feedback'] = evidence.get('achievement_feedback')
+            result['warnings'] = evidence.get('warnings', [])
+            result['full_notes_source'] = evidence.get('full_notes_source')
+            if evidence.get('notes_source') == 'result_screen_judged_sum':
+                result['storage_notes_source'] = result['notes_source']
+                result['notes_source'] = evidence['notes_source']
+            result['note_exception'] = evidence.get('note_exception')
+            result['lamp_pending'] = result['lamp_status'] is None
+            result['played_at_source'] = evidence.get('played_at_source')
+            result['played_at_verified'] = bool(result['played_at_source'])
+            result['update_summary'] = update_summary(
+                result, evidence.get('achievement_feedback'), eligible=verified_ex,
+            )
+            result['score_status'] = score_status(result)
+            if include_evidence:
+                result['evidence'] = evidence
+            records.append(result)
+        return records
+
+    @staticmethod
+    def _record(db, record_id, *, include_evidence=True):
+        return SubmissionService._records(db, [record_id], include_evidence=include_evidence)[0]
 
     def history(
         self, *, song_id=None, difficulty=None, player_name=None, offset=0,
         limit=60, order='desc', lamp='', title=None, artist=None, hide_no_update=False,
     ):
         validate_lamp_filter(lamp, HISTORY_LAMP_FILTERS)
-        integer(offset,'起點');integer(limit,'筆數',1)
-        if limit>100:raise LibraryError('每頁最多100筆。')
-        if order not in ('asc','desc'):raise LibraryError('遊玩時間排序不正確。')
-        if song_id is not None:integer(song_id,'Song ID',1)
-        if difficulty is not None and difficulty not in ('EASY','NORMAL','HARD'):raise LibraryError('難度不正確。')
-        if player_name is not None and (not isinstance(player_name,str) or len(player_name)>64):raise LibraryError('暱稱不正確。')
-        where=[];args=[]
+        integer(offset, '起點')
+        integer(limit, '筆數', 1)
+        if limit > 100:
+            raise LibraryError('每頁最多100筆。')
+        if order not in ('asc', 'desc'):
+            raise LibraryError('遊玩時間排序不正確。')
+        if song_id is not None:
+            integer(song_id, 'Song ID', 1)
+        if difficulty is not None and difficulty not in ('EASY', 'NORMAL', 'HARD'):
+            raise LibraryError('難度不正確。')
+        if player_name is not None and (not isinstance(player_name, str) or len(player_name) > 64):
+            raise LibraryError('暱稱不正確。')
+        where = []
+        args = []
         for value in (title, artist):
             if value is not None and (not isinstance(value, str) or len(value) > 500):
                 raise LibraryError('歌曲篩選文字過長。')
-        for sql,value in [(SONG_ID+'=?',song_id),(DIFFICULTY+'=?',difficulty),('p.player_name=?',player_name)]:
-            if value is not None:where.append(sql);args.append(value)
+        for sql, value in [(SONG_ID + '=?', song_id), (DIFFICULTY + '=?', difficulty), ('p.player_name=?', player_name)]:
+            if value is not None:
+                where.append(sql)
+                args.append(value)
         if lamp:
             where.append('r.lamp_status=?')
             args.append(lamp)
-        joins=JOINS
+        joins = JOINS
         with self.library.open() as library:
-            db=library.connection
+            db = library.connection
             title_count = None
+            unbound_set = None
             if title is not None:
-                # Exact displayed-title fallback for unbound ranking rows only.
-                # This is a history filter, never a catalog identity match.
-                ids = unbound_record_ids(db, title, artist)
-                title_count = len(ids)
-                where.append('r.record_id IN (' + ','.join('?' for _ in ids) + ')')
-                args.extend(ids)
-            suffix=(' WHERE '+' AND '.join(where)) if where else ''
-            ids = [r[0] for r in db.execute(
-                'SELECT r.record_id' + joins + suffix
-                + ' ORDER BY julianday(r.played_at) ' + order + ',r.record_id ' + order,
-                args,
-            )]
-            if hide_no_update:
-                ids = [record_id for record_id in ids
-                       if self._update_summary(db, record_id)['kind'] != 'NO_UPDATE']
+                unbound_ids = unbound_record_ids(db, title, artist)
+                title_count = len(unbound_ids)
+                unbound_set = set(unbound_ids)
+            suffix = (' WHERE ' + ' AND '.join(where)) if where else ''
+            order_sql = ' ORDER BY julianday(r.played_at) ' + order + ',r.record_id ' + order
+            if unbound_set is not None and not unbound_set:
+                ids = []
+            elif hide_no_update:
+                from .bests_policy import VERIFIED_EX
+
+                ids = []
+                for row in db.execute(
+                    'SELECT r.record_id,r.ex_score,r.lamp_status,'
+                    "CASE WHEN json_type(r.evidence_json,'$.achievement_feedback')='object' "
+                    "THEN json_extract(r.evidence_json,'$.achievement_feedback') END AS feedback_json,"
+                    '(' + VERIFIED_EX + ') AS eligible'
+                    + joins
+                    + suffix
+                    + order_sql,
+                    args,
+                ):
+                    if unbound_set is not None and row['record_id'] not in unbound_set:
+                        continue
+                    if self._update_summary_from_row(row)['kind'] != 'NO_UPDATE':
+                        ids.append(row['record_id'])
+            else:
+                ids = [
+                    r[0]
+                    for r in db.execute('SELECT r.record_id' + joins + suffix + order_sql, args)
+                    if unbound_set is None or r[0] in unbound_set
+                ]
             count = len(ids)
             ids = ids[offset:offset + limit]
-            records=[self._record(db,i,include_evidence=False)for i in ids]
-            bests=[]
+            records = self._records(db, ids, include_evidence=False)
+            bests = []
             if song_id is not None:
-                # Separate provenance for the highest verified EX and first best lamp.
-                bests=[dict(r)for r in db.execute('SELECT * FROM difficulty_bests WHERE song_id=?'+(' AND difficulty=?' if difficulty else '')+' ORDER BY difficulty_id',(song_id,difficulty) if difficulty else (song_id,))]
-                progress=progress_for_songs(db,[song_id])[song_id]
+                bests = [
+                    dict(r)
+                    for r in db.execute(
+                        'SELECT * FROM difficulty_bests WHERE song_id=?'
+                        + (' AND difficulty=?' if difficulty else '')
+                        + ' ORDER BY difficulty_id',
+                        (song_id, difficulty) if difficulty else (song_id,),
+                    )
+                ]
+                progress = progress_for_songs(db, [song_id])[song_id]
                 known = {item['difficulty'] for item in bests}
                 for p in progress:
                     if p['difficulty'] not in known and p['record_count'] and (difficulty is None or difficulty == p['difficulty']):
-                        bests.append(dict(difficulty_id=None, song_id=song_id, difficulty=p['difficulty'],
-                            highest_ex_score=p['best_ex_score'], best_clear_lamp=p['best_lamp']))
+                        bests.append(
+                            dict(
+                                difficulty_id=None,
+                                song_id=song_id,
+                                difficulty=p['difficulty'],
+                                highest_ex_score=p['best_ex_score'],
+                                best_clear_lamp=p['best_lamp'],
+                            )
+                        )
                 for item in bests:
-                    p=next(x for x in progress if x['difficulty']==item['difficulty'])
-                    item.update(comparison_paused=p.get('comparison_paused',False),my_best_score=p['best_score_record'],best_lamp_record=p['best_lamp_record'],comparison_scope=p.get('comparison_scope'))
+                    p = next(x for x in progress if x['difficulty'] == item['difficulty'])
+                    item.update(
+                        comparison_paused=p.get('comparison_paused', False),
+                        my_best_score=p['best_score_record'],
+                        best_lamp_record=p['best_lamp_record'],
+                        comparison_scope=p.get('comparison_scope'),
+                    )
             counts = song_counts(db, song_id) if song_id is not None else dict(
                 play_count=title_count, play_counts={},
             )
-            return dict(records=records,total=count,offset=offset,limit=limit,bests=bests,**counts)
+            return dict(records=records, total=count, offset=offset, limit=limit, bests=bests, **counts)
 
     def top_plays(self, limit=30):
         integer(limit, '筆數', 1)
