@@ -658,7 +658,9 @@ class PlayerSettingsHardeningTests(unittest.TestCase):
                         for route in ('/', '/history', '/plays'):
                             with urlopen(url + route) as response:
                                 self.assertEqual(response.status, 200)
-                                self.assertIn('TC', response.read().decode('utf-8'))
+                                body = response.read().decode('utf-8')
+                                self.assertNotIn('SESSION_TOKEN', body)
+                                self.assertNotIn('PLAYER_NAME_SETTING', body)
                         req = Request(
                             url + '/api/player-settings',
                             headers={'X-Dance-Token': server.session_token},
