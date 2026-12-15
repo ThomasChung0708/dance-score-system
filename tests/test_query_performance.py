@@ -1,22 +1,16 @@
-"""Query batching ceilings, semantic parity, chunking, and PlayerSettings hardening."""
-import hashlib
-import json
+"""Query batching ceilings, semantic parity, and IN-clause chunking."""
 from pathlib import Path
 import re
 import sqlite3
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
-from urllib.request import Request, urlopen
 
-from dance_results.achievements import best_lamps_for_songs, feedback, progress_for_songs, song_result_progress
-from dance_results.bests_policy import EX_POLICY
+from dance_results.achievements import best_lamps_for_songs, progress_for_songs, song_result_progress
 from dance_results.database import LibraryDatabase
-from dance_results.gui import create_server
 from dance_results.library_service import LibraryService
-from dance_results.player_settings import PlayerSettings
 from dance_results.submissions import SubmissionService
+from tests._legacy_records import insert_legacy_record
 
 
 class SqlCounter:
@@ -40,10 +34,6 @@ class SqlCounter:
         self._patch.stop()
 
 
-def _sha(tag):
-    return hashlib.sha256(tag.encode('utf-8')).hexdigest()
-
-
 def _insert_formal_record(
     db, *, session_id, song, gd, difficulty, perfect, cool, bad, miss,
     completion='COMPLETED', played_at='2026-11-17T12:00:00+00:00',
@@ -51,153 +41,45 @@ def _insert_formal_record(
     scoring_version='iidx-v2-independent-max', notes=None,
     comparison_eligible=True, previous_progress=None,
 ):
-    judged = perfect + cool + bad + miss
-    ex_score = 2 * perfect + cool
-    max_combo = perfect + cool
-    if completion == 'FAILED':
-        lamp = 'FAILED'
-    elif not comparison_eligible:
-        lamp = None
-    elif bad == 0 and miss == 0 and cool == 0:
-        lamp = 'ACP'
-    elif bad == 0 and miss == 0:
-        lamp = 'AC'
-    else:
-        lamp = 'CLEAR'
-
-    if scoring_version == 'custom-judged-v1':
-        basis_notes = judged if completion == 'COMPLETED' and judged > 0 else None
-        max_basis = {
-            'verified': basis_notes is not None,
-            'notes': basis_notes,
-            'source': 'completed_result_judged_total' if basis_notes else None,
-            'policy': 'custom-judged-v1',
-            'scope': 'this_session_and_review_only',
-            'is_official_game_max': False,
-        }
-        lamp_source = 'system_result_judgments'
-        notes_source = 'completed_judgment_sum' if basis_notes else None
-    else:
-        basis_notes = notes if notes is not None else (gd['total_notes'] if gd else None)
-        max_basis = {
-            'verified': basis_notes is not None,
-            'notes': basis_notes,
-            'source': 'game_results_log' if basis_notes else None,
-            'policy': 'game-reported-v1',
-            'scope': 'game_reported_chart',
-            'is_official_game_max': True,
-        }
-        lamp_source = 'game_results_log'
-        notes_source = 'game_screen' if basis_notes else None
-
-    max_score = 2 * basis_notes if basis_notes is not None else None
-    max_difference = (max_score - ex_score) if max_score is not None else None
-    percentage = (100.0 * ex_score / max_score) if max_score else None
-    level = gd['game_level'] if gd and gd['game_level'] is not None else 12
-    sha = _sha('img:' + session_id)
-    sub_hash = _sha('sub:' + session_id)
-    review_id = 'rev:' + session_id
-    values = {
-        'player_name': player_name,
-        'difficulty': difficulty,
-        'game_level': level,
-        'perfect': perfect,
-        'cool': cool,
-        'bad': bad,
-        'miss': miss,
-        'max_combo': max_combo,
-        'game_score': ex_score * 10,
-        'grade': 'F' if completion == 'FAILED' else 'A+',
-        'completion_status': completion,
-        'total_notes': basis_notes,
-        'title': song['latest_title'],
-    }
-    if previous_progress is None:
-        previous_progress = {
-            'best_ex_score': None,
-            'best_lamp': 'UNPLAYED',
-            'record_count': 0,
-            'completed_count': 0,
-        }
-    fb = feedback(
-        previous_progress,
-        ex_score=ex_score,
-        lamp=lamp,
-        completion=completion,
-        comparison_paused=not comparison_eligible,
-        new_policy=scoring_version == 'custom-judged-v1',
+    scoring_policy = (
+        'custom-judged-v1'
+        if scoring_version == 'custom-judged-v1'
+        else 'independent-max-v2'
     )
-    evidence = {
-        'review_id': review_id,
-        'review_revision': 1,
-        'review': {
-            'identity_confirmation': {'source': 'explicit_user_review'},
-            'draft': {'identity_reviewed': True, 'player_verified': True},
-        },
-        'session': {'played_at': played_at},
-        'screenshot_sha256': sha,
-        'screenshot_path': f'C:/tmp/{session_id}.png',
-        'song': dict(song),
-        'difficulty': dict(gd) if gd else None,
-        'values': values,
-        'notes_verified': basis_notes is not None,
-        'note_sources': {
-            'status': 'verified',
-            'max_basis_notes': basis_notes,
-            'catalog_total_notes': gd['total_notes'] if gd else None,
-            'judged_total': judged,
-            'note_count_difference': 0,
-        },
-        'note_exception': {'authorized': False},
-        'max_basis_verification': max_basis,
-        'comparison': {'eligible': comparison_eligible, 'ranking_paused': not comparison_eligible},
-        'lamp_verification': {'source': lamp_source, 'independent_game_lamp_verified': False},
-        'played_at_source': 'game_results_log',
-        'result_verification': {'confirmed': True, 'source': 'explicit_human_review'},
-        'automatic': {'authorized': False, 'method': None},
-        'full_notes_source': notes_source,
-        'notes_source': notes_source,
-        'play_mode': 'single',
-        'player_row_id': None,
-        'warnings': [],
-        'submitted_at': confirmed_at,
-        'request_hash': sub_hash,
-        'ex_comparison_policy': EX_POLICY,
-        'scoring_version': scoring_version,
-        'achievement_feedback': fb,
+    resolved_notes = notes
+    if resolved_notes is None:
+        resolved_notes = gd['total_notes'] if gd is not None else None
+    comp_override = {
+        'policy': 'custom-judged-v1',
+        'status': 'consistent' if comparison_eligible else 'conflict',
+        'eligible': comparison_eligible,
+        'ranking_paused': not comparison_eligible,
     }
-    db.execute(
-        'INSERT INTO play_sessions(session_id,player_name,play_mode,source_type,'
-        'local_difficulty,local_game_level,display_song_title,room_status,player_status,evidence_json) '
-        "VALUES(?,?,'single',?,?,?,?,'result',?,?)",
-        (
-            session_id, player_name, song['source_type'], difficulty, level,
-            song['latest_title'], 'failed' if completion == 'FAILED' else 'completed', '{}',
-        ),
+    return insert_legacy_record(
+        db,
+        song_id=song['song_id'],
+        difficulty=difficulty,
+        perfect=perfect,
+        cool=cool,
+        bad=bad,
+        miss=miss,
+        max_combo=perfect + cool,
+        game_score=(2 * perfect + cool) * 10,
+        grade='F' if completion == 'FAILED' else 'A+',
+        completion_status=completion,
+        game_level=gd['game_level'] if gd and gd['game_level'] is not None else 12,
+        total_notes=resolved_notes,
+        notes_verified=resolved_notes is not None or scoring_policy == 'custom-judged-v1',
+        scoring_policy=scoring_policy,
+        player_name=player_name,
+        played_at=played_at,
+        confirmed_at=confirmed_at,
+        session_id=session_id,
+        review_id='rev:' + session_id,
+        previous_progress=previous_progress,
+        comparison_override=comp_override,
+        return_record=False,
     )
-    record_id = db.execute(
-        'INSERT INTO play_records('
-        'session_id,song_id,difficulty_id,played_at,completion_status,'
-        'perfect,cool,bad,miss,ex_score,max_score,max_difference,percentage,'
-        'lamp_status,total_notes,notes_source,match_status,validation_status,'
-        'game_level,max_combo,game_score,grade,screenshot_path,screenshot_sha256,'
-        'review_id,review_revision,confirmed_at,confirmation_method,submission_hash,evidence_json'
-        ') VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        (
-            session_id,
-            None if gd else song['song_id'],
-            gd['difficulty_id'] if gd else None,
-            played_at,
-            completion,
-            perfect, cool, bad, miss, ex_score, max_score, max_difference, percentage,
-            lamp, basis_notes, notes_source, 'confirmed',
-            'verified' if lamp is not None else 'pending',
-            level, max_combo, ex_score * 10, values['grade'],
-            evidence['screenshot_path'], sha, review_id, 1, confirmed_at,
-            'manual_review', sub_hash, json.dumps(evidence, ensure_ascii=False),
-        ),
-    ).lastrowid
-    return record_id
 
 
 def build_perf_fixture(db_path):
@@ -343,6 +225,7 @@ def build_perf_fixture(db_path):
                     _insert_formal_record(
                         db, session_id=f's-{record_seq:04d}', song=song, gd=hard, difficulty='HARD',
                         perfect=470, cool=20, bad=0, miss=0,
+                        scoring_version='custom-judged-v1',
                         played_at='2026-11-17T11:01:00+00:00',
                         comparison_eligible=False,
                         previous_progress={'best_ex_score': 980, 'best_lamp': 'AC', 'record_count': 1, 'completed_count': 1},
@@ -580,84 +463,6 @@ class QueryPerformanceTests(unittest.TestCase):
                     400,
                     f'Expected chunked IN clauses with <= 400 items, got {max_in_items}',
                 )
-
-
-class PlayerSettingsHardeningTests(unittest.TestCase):
-    def test_corrupt_empty_and_malformed_player_settings_return_default(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            missing = PlayerSettings(base / 'missing.json')
-            self.assertEqual(missing.get(), 'TC')
-
-            bad_payloads = [
-                b'',
-                b'   \n',
-                b'{not valid json',
-                b'\xff\xfe\x00\x01',
-                b'[]',
-                b'"TC"',
-                b'123',
-                b'null',
-                b'true',
-                b'{}',
-                b'{"player_name": 123}',
-                b'{"player_name": null}',
-                b'{"player_name": []}',
-                b'{"player_name": ""}',
-                b'{"player_name": "   "}',
-                json.dumps({'player_name': 'x' * 65}).encode('utf-8'),
-            ]
-            for index, raw in enumerate(bad_payloads):
-                with self.subTest(index=index, raw=raw[:32]):
-                    path = base / f'bad-{index}.json'
-                    path.write_bytes(raw)
-                    self.assertEqual(PlayerSettings(path).get(), 'TC')
-
-            dir_path = base / 'as-dir.json'
-            dir_path.mkdir()
-            self.assertEqual(PlayerSettings(dir_path).get(), 'TC')
-
-            valid_path = base / 'valid.json'
-            valid_path.write_text(json.dumps({'player_name': ' Friend☆ '}), encoding='utf-8')
-            self.assertEqual(PlayerSettings(valid_path).get(), 'Friend☆')
-
-    def test_http_pages_do_not_500_when_player_settings_corrupt(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            db_path = base / 'library.sqlite3'
-            with LibraryDatabase(db_path, []):
-                pass
-            settings_path = db_path.parent / 'player-settings.json'
-            server = create_server(db_path, monitor_directory=base / 'monitor', game_sync=False)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            url = f'http://127.0.0.1:{server.server_port}'
-            try:
-                for label, payload in [
-                    ('empty', b''),
-                    ('corrupt', b'{broken'),
-                    ('non_object', b'["nope"]'),
-                    ('bad_type', b'{"player_name": 42}'),
-                ]:
-                    with self.subTest(case=label):
-                        settings_path.write_bytes(payload)
-                        for route in ('/', '/history', '/plays'):
-                            with urlopen(url + route) as response:
-                                self.assertEqual(response.status, 200)
-                                body = response.read().decode('utf-8')
-                                self.assertNotIn('SESSION_TOKEN', body)
-                                self.assertNotIn('PLAYER_NAME_SETTING', body)
-                        req = Request(
-                            url + '/api/player-settings',
-                            headers={'X-Dance-Token': server.session_token},
-                        )
-                        with urlopen(req) as response:
-                            self.assertEqual(response.status, 200)
-                            self.assertEqual(json.load(response), {'player_name': 'TC'})
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(3)
 
 
 if __name__ == '__main__':

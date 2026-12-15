@@ -14,9 +14,9 @@ from dance_results.gui import ASSETS, create_server
 from dance_results.achievements import best_lamps_for_songs, progress_for_songs
 from dance_results.library_service import LibraryService
 from dance_results.submissions import SubmissionService
-from test_game_sync import GameFixture, external_line, official_line
-import test_round28 as receipt_fixture
+from tests.test_game_sync import GameFixture, external_line, official_line
 from tests._dom_runtime import require_dom_runtime
+from tests._legacy_records import create_catalog, insert_legacy_record
 
 
 class Buttons(HTMLParser):
@@ -328,31 +328,54 @@ class SearchControlsTests(unittest.TestCase):
 
 
 class LampBestPolicyTests(unittest.TestCase):
-    setUp = receipt_fixture.AutomaticReceiptTests.setUp
-    tearDown = receipt_fixture.AutomaticReceiptTests.tearDown
-    temporal_row = receipt_fixture.AutomaticReceiptTests.temporal_row
-    official_auto = receipt_fixture.AutomaticReceiptTests.official_auto
-    store = receipt_fixture.AutomaticReceiptTests.store
-    submit = receipt_fixture.AutomaticReceiptTests.submit
-    custom_without_chart = receipt_fixture.AutomaticReceiptTests.custom_without_chart
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.db, self.root, self.output = create_catalog(self.base)
 
     def test_library_filter_includes_verified_lamp_without_catalog_chart(self):
-        self.service.scoring_policy = 'custom-judged-v1'
-        _, song_id = self.custom_without_chart()
-        record = self.submit()['record']
+        song_id = 1
+        record = insert_legacy_record(
+            self.db,
+            song_id=song_id,
+            difficulty='HARD',
+            perfect=10,
+            cool=1,
+            bad=0,
+            miss=0,
+            max_combo=11,
+            scoring_policy='custom-judged-v1',
+            confirmation_method='verified_auto',
+            monitor_dir=self.output,
+        )
         self.assertIsNone(record['difficulty_id'])
         library = LibraryService(self.db)
         with library.open() as opened:
             db = opened.connection
             lamps = best_lamps_for_songs(db, [song_id])[song_id]
             progress = progress_for_songs(db, [song_id])[song_id]
-            self.assertEqual(lamps, {p['difficulty']: p['best_lamp'] for p in progress
-                                     if p['record_count'] and p['best_lamp'] != 'UNPLAYED'})
+            self.assertEqual(
+                lamps,
+                {
+                    p['difficulty']: p['best_lamp']
+                    for p in progress
+                    if p['record_count'] and p['best_lamp'] != 'UNPLAYED'
+                },
+            )
             self.assertEqual(lamps['HARD'], record['lamp_status'])
-        self.assertIn(song_id, [s['song_id'] for s in
-                               library.songs(None, lamp=record['lamp_status'])['songs']])
-        self.assertNotIn(song_id, [s['song_id'] for s in library.songs(None, lamp='UNPLAYED')['songs']])
-        self.assertNotIn(song_id, [s['song_id'] for s in library.songs(None, lamp='FAILED')['songs']])
+        self.assertIn(
+            song_id,
+            [s['song_id'] for s in library.songs(None, lamp=record['lamp_status'])['songs']],
+        )
+        self.assertNotIn(
+            song_id,
+            [s['song_id'] for s in library.songs(None, lamp='UNPLAYED')['songs']],
+        )
+        self.assertNotIn(
+            song_id,
+            [s['song_id'] for s in library.songs(None, lamp='FAILED')['songs']],
+        )
 
 
 if __name__ == '__main__':

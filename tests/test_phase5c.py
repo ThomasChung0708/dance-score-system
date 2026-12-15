@@ -11,7 +11,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import test_result_review as fixture
-import test_submissions as submissions_fixture
+import test_ocr_submission_flow as submissions_fixture
 import test_official_import as official
 from dance_results.library_service import LibraryService,LibraryError
 from dance_results.monitor_tracking import atomic_json,ManualReferences
