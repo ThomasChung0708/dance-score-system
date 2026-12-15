@@ -268,7 +268,6 @@ def build_perf_fixture(db_path):
             if idx <= 30:
                 hard = charts[sid]['HARD']
                 normal = charts[sid]['NORMAL']
-                # 1) First CLEAR on HARD (DOUBLE_UPDATE)
                 record_seq += 1
                 _insert_formal_record(
                     db, session_id=f's-{record_seq:04d}', song=song, gd=hard, difficulty='HARD',
@@ -277,7 +276,6 @@ def build_perf_fixture(db_path):
                     previous_progress={'best_ex_score': None, 'best_lamp': 'UNPLAYED', 'record_count': 0, 'completed_count': 0},
                 )
                 expected_visible += 1
-                # 2) Verified FAILED with higher EX on HARD (SCORE_UPDATE)
                 record_seq += 1
                 _insert_formal_record(
                     db, session_id=f's-{record_seq:04d}', song=song, gd=hard, difficulty='HARD',
@@ -286,7 +284,6 @@ def build_perf_fixture(db_path):
                     previous_progress={'best_ex_score': 1130, 'best_lamp': 'CLEAR', 'record_count': 1, 'completed_count': 1},
                 )
                 expected_visible += 1
-                # 3) Tie / NO_UPDATE on HARD (filtered out when hide_no_update=True)
                 record_seq += 1
                 _insert_formal_record(
                     db, session_id=f's-{record_seq:04d}', song=song, gd=hard, difficulty='HARD',
@@ -294,7 +291,6 @@ def build_perf_fixture(db_path):
                     played_at=f'2026-11-17T{idx // 60:02d}:{idx % 60:02d}:20+00:00',
                     previous_progress={'best_ex_score': 1165, 'best_lamp': 'CLEAR', 'record_count': 2, 'completed_count': 1},
                 )
-                # 4) AC on NORMAL (DOUBLE_UPDATE)
                 record_seq += 1
                 _insert_formal_record(
                     db, session_id=f's-{record_seq:04d}', song=song, gd=normal, difficulty='NORMAL',
@@ -307,7 +303,6 @@ def build_perf_fixture(db_path):
                 hard = charts[sid]['HARD']
                 easy = charts[sid]['EASY']
                 if idx == 31:
-                    # Legacy-only chart (no verified records) + 3 records on EASY
                     record_seq += 1
                     db.execute(
                         'INSERT INTO play_sessions(session_id,player_name,play_mode,room_status,player_status,local_difficulty,display_song_title) '
@@ -336,7 +331,6 @@ def build_perf_fixture(db_path):
                         if step < 3:
                             expected_visible += 1
                 elif idx == 32:
-                    # Conflict chart: two different judged totals on HARD -> comparison_paused=True
                     record_seq += 1
                     _insert_formal_record(
                         db, session_id=f's-{record_seq:04d}', song=song, gd=hard, difficulty='HARD',
@@ -353,7 +347,6 @@ def build_perf_fixture(db_path):
                         comparison_eligible=False,
                         previous_progress={'best_ex_score': 980, 'best_lamp': 'AC', 'record_count': 1, 'completed_count': 1},
                     )
-                    # Plus 2 EASY records
                     for step, (p, c, prev) in enumerate([
                         (195, 5, {'best_ex_score': None, 'best_lamp': 'UNPLAYED', 'record_count': 0, 'completed_count': 0}),
                         (200, 0, {'best_ex_score': 395, 'best_lamp': 'AC', 'record_count': 1, 'completed_count': 1}),
@@ -367,7 +360,6 @@ def build_perf_fixture(db_path):
                         )
                         expected_visible += 1
                 else:
-                    # Standard custom song with tie-break records on HARD + EASY
                     record_seq += 1
                     _insert_formal_record(
                         db, session_id=f's-{record_seq:04d}', song=song, gd=hard, difficulty='HARD',
@@ -400,7 +392,6 @@ def build_perf_fixture(db_path):
                     )
                     expected_visible += 1
             else:
-                # Chartless custom song (songs 51..60): 4 records on HARD/NORMAL with difficulty_id=None
                 record_seq += 1
                 _insert_formal_record(
                     db, session_id=f's-{record_seq:04d}', song=song, gd=None, difficulty='HARD',
@@ -499,7 +490,6 @@ class QueryPerformanceTests(unittest.TestCase):
                 single = progress_for_songs(db, [sid])[sid]
                 self.assertEqual(batched[sid], single, f'Mismatch for song_id={sid}')
 
-            # Official song: FAILED higher EX beats CLEAR EX while preserving CLEAR lamp.
             song1 = {p['difficulty']: p for p in batched[self.meta['song_ids'][0]]}
             self.assertEqual(song1['HARD']['best_ex_score'], 1165)
             self.assertEqual(song1['HARD']['best_lamp'], 'CLEAR')
@@ -508,23 +498,19 @@ class QueryPerformanceTests(unittest.TestCase):
             self.assertEqual(song1['EASY']['best_lamp'], 'UNPLAYED')
             self.assertEqual(song1['EASY']['record_count'], 0)
 
-            # Song 31: legacy-only HARD chart.
             song31 = {p['difficulty']: p for p in batched[self.meta['song_ids'][30]]}
             self.assertEqual(song31['HARD']['best_ex_score'], 920)
             self.assertEqual(song31['HARD']['best_lamp'], 'CLEAR')
             self.assertEqual(song31['HARD']['comparison_scope'], 'legacy_unclassified')
 
-            # Song 32: comparison conflict pauses ranking and clears display.
             song32 = {p['difficulty']: p for p in batched[self.meta['song_ids'][31]]}
             self.assertTrue(song32['HARD']['comparison_paused'])
             self.assertIsNone(song32['HARD']['best_score_record']['display'])
 
-            # Song 33: tie-break picks earliest AC record for best_lamp_record_id.
             song33 = {p['difficulty']: p for p in batched[self.meta['song_ids'][32]]}
             self.assertEqual(song33['HARD']['best_lamp'], 'ACP')
             self.assertEqual(song33['HARD']['best_ex_score'], 1000)
 
-            # Song 51: chartless custom song matches song_result_progress directly.
             sid51 = self.meta['song_ids'][50]
             song51 = {p['difficulty']: p for p in batched[sid51]}
             for label in ('EASY', 'NORMAL', 'HARD'):
