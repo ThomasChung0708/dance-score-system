@@ -6,7 +6,6 @@ let listRequest=null,detailRequest=null,searchTimer=null,scanTimer=null;
 let progressRefreshing=false,lastProgressRefresh=0,databasePath='';
 let pendingProgressUpdate = null, progressRefreshTimer = null;
 const EMPTY_LIBRARY='歌曲庫目前是空的：遊戲資料夾設定好之後，官方歌與外部歌會自動匯入。';
-const lampAnimations=new Map();
 function node(tag,className,text){const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e;}
 function text(value){return value===null||value===undefined||value===''?'未設定':String(value);}
 function message(value,type=''){const e=$('message');e.textContent=value;e.className='message '+type;e.hidden=!value;}
