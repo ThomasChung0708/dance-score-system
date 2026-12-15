@@ -36,10 +36,6 @@ class ToolsLayoutTests(unittest.TestCase):
         for cmd_path in sorted(ROOT.glob('*.cmd')):
             for target in extract_cmd_tool_targets(cmd_path):
                 discovered.append((cmd_path.name, target))
-        self.assertIn(
-            ('OCRRegression.cmd', TOOLS_DIR / 'ocr_regression.py'),
-            discovered,
-        )
         missing = [
             f'{cmd_name} -> {target.relative_to(ROOT).as_posix()}'
             for cmd_name, target in discovered

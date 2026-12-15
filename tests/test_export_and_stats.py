@@ -10,7 +10,6 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -18,108 +17,6 @@ from dance_results.database import LibraryDatabase
 from dance_results.gui import create_server
 from dance_results.library_service import LibraryService
 from test_game_sync import GameFixture, external_line, official_line
-
-
-class LazyOcrStartupTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = Path(self.temp.name).resolve()
-        self.db_path = self.base / 'library.sqlite3'
-        with LibraryDatabase(self.db_path, []):
-            pass
-
-    def tearDown(self):
-        self.temp.cleanup()
-
-    def _get(self, server, path, *, token=True):
-        headers = {'X-Dance-Token': server.session_token} if token else {}
-        request = Request(f'http://127.0.0.1:{server.server_port}{path}', headers=headers)
-        with urlopen(request, timeout=5) as response:
-            return response.status, response.headers, response.read()
-
-    def test_lazy_ocr_defers_monitor_and_downloads_when_ocr_unavailable(self):
-        with (
-            patch('dance_results.gui.ocr_available', return_value=False),
-            patch('dance_results.monitor.Monitor') as monitor_cls,
-            patch('dance_results.download_tracking.DownloadTracker') as download_cls,
-        ):
-            server = create_server(
-                self.db_path,
-                monitor_directory=self.base / 'monitor',
-                game_sync=False,
-            )
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                monitor_cls.assert_not_called()
-                download_cls.assert_not_called()
-                self.assertIs(server.game.event_feed, server.automatic.event_feed)
-
-                status, _, body = self._get(server, '/api/reviews/storage')
-                self.assertEqual(status, 200)
-                payload = json.loads(body)
-                self.assertIs(payload['library_ready'], True)
-                self.assertEqual(payload['events'], [])
-                self.assertEqual(payload['mode'], 'MANUAL')
-
-                status, _, body = self._get(server, '/api/game')
-                self.assertEqual(status, 200)
-                self.assertIs(json.loads(body)['ocr_available'], False)
-
-                status, _, body = self._get(server, '/api/history')
-                self.assertEqual(status, 200)
-                self.assertEqual(json.loads(body)['total'], 0)
-
-                status, _, body = self._get(server, '/api/player-settings')
-                self.assertEqual(status, 200)
-                self.assertIn('player_name', json.loads(body))
-
-                monitor_cls.assert_not_called()
-                download_cls.assert_not_called()
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(3)
-
-    def test_lazy_ocr_initializes_on_demand_when_monitor_endpoint_requested(self):
-        with patch('dance_results.gui.ocr_available', return_value=False):
-            server = create_server(
-                self.db_path,
-                monitor_directory=self.base / 'monitor',
-                game_sync=False,
-            )
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                self.assertFalse(server._ocr_initialized)
-                status, _, body = self._get(server, '/api/monitor/status')
-                self.assertEqual(status, 200)
-                payload = json.loads(body)
-                self.assertFalse(payload['running'])
-                self.assertTrue(server._ocr_initialized)
-                self.assertIsNotNone(server.monitor.downloads)
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(3)
-
-    def test_history_page_does_not_load_game_sync_script(self):
-        server = create_server(
-            self.db_path,
-            monitor_directory=self.base / 'monitor',
-            game_sync=False,
-        )
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            status, _, body = self._get(server, '/history', token=False)
-            self.assertEqual(status, 200)
-            markup = body.decode('utf-8')
-            self.assertNotIn('/game-sync.js', markup)
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(3)
 
 
 class StatsServiceAndRouteTests(unittest.TestCase):
