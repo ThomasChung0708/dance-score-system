@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -42,12 +43,23 @@ DIFFICULTY_LABELS = {'easy': 'EASY', 'normal': 'NORMAL', 'hard': 'HARD'}
 SLOT_LABELS = ('EASY', 'NORMAL', 'HARD')
 MAX_POLICY = 'game-chart-judged-v1'
 # Bump when sync_official/sync_external change what they write: every library re-syncs once.
-CATALOG_SYNC_VERSION = 2
+CATALOG_SYNC_VERSION = 3
 SOURCE = 'game_results_log'
 REVIEW_PREFIX = 'game-log:'
 SESSION_PREFIX = 'game-'
 BACKUP_LABEL = 'pre-game-sync'
 SOURCE_FORMATS = {1: 'osu', 2: 'sm'}
+UTF8_BOM = b'\xef\xbb\xbf'
+MAX_REJECTED = 50
+
+
+def _song_format_fields(song_format) -> tuple[str | None, str]:
+    source_format = SOURCE_FORMATS.get(song_format)
+    return source_format, 'single' if source_format is not None else 'unknown'
+
+
+def _normalize_line(raw: bytes) -> bytes:
+    return raw.removeprefix(UTF8_BOM)
 
 
 def utc_now() -> str:
@@ -110,14 +122,15 @@ def _game_payload(title: str, details: dict) -> str:
 
 def _insert_custom_song(db, root_id, pack_id, relative_folder, song_key, group, title, artist, song_format, details):
     folder_name = Path(relative_folder).name or relative_folder
+    source_format, format_status = _song_format_fields(song_format)
     return db.execute(
         'INSERT INTO songs(root_id,pack_id,relative_folder,folder_key,storage_group,source_type,latest_title,'
         'saved_title,latest_status,payload_json,created_at,folder_name,artist,source_format,format_status) '
-        "VALUES(?,?,?,?,?,'custom',?,?,'ok',?,?,?,?,?,'single')",
+        "VALUES(?,?,?,?,?,'custom',?,?,'ok',?,?,?,?,?,?)",
         (
             root_id, pack_id, relative_folder, song_folder_key(relative_folder, song_key), group or None,
             title or None, title or None, _game_payload(title, details), utc_now(), folder_name,
-            artist or None, SOURCE_FORMATS.get(song_format),
+            artist or None, source_format, format_status,
         ),
     ).lastrowid
 
@@ -187,10 +200,13 @@ def sync_official(db, csv_path: Path) -> dict:
             stats['official_added'] += 1
             continue
         song_id = old['song_id']
-        if old['raw_row_json'] != json_text(raw):
+        raw_json = json_text(raw)
+        row_changed = old['raw_row_json'] != raw_json or old['file_id'] != raw['fileId']
+        if row_changed:
             db.execute(
-                'UPDATE official_song_sources SET bpm_raw=?,raw_row_json=?,csv_record_number=? WHERE official_source_id=?',
-                (raw['bpm'], json_text(raw), row['record_number'], old['official_source_id']),
+                'UPDATE official_song_sources SET file_id=?,bpm_raw=?,raw_row_json=?,csv_record_number=? '
+                'WHERE official_source_id=?',
+                (raw['fileId'], raw['bpm'], raw_json, row['record_number'], old['official_source_id']),
             )
             db.execute(
                 'UPDATE songs SET latest_title=?,saved_title=?,artist=? WHERE song_id=?',
@@ -209,7 +225,7 @@ def sync_official(db, csv_path: Path) -> dict:
                     (song_id, difficulty['difficulty'], *wanted),
                 )
                 stats['official_difficulties_changed'] += 1
-            elif old['raw_row_json'] != json_text(raw) and (current['game_level'], current['total_notes']) != wanted:
+            elif row_changed and (current['game_level'], current['total_notes']) != wanted:
                 # Only a changed CSV row moves the catalog; values learnt from a
                 # played result stay until the CSV itself changes again.
                 db.execute(
@@ -232,7 +248,11 @@ def sync_external(db, cache: song_cache.SongCache) -> dict:
     for root_id in set(root_ids.values()):
         known[root_id] = {
             row['folder_key']: dict(row)
-            for row in db.execute('SELECT song_id,folder_key,payload_json,latest_title,artist FROM songs WHERE root_id=?', (root_id,))
+            for row in db.execute(
+                'SELECT song_id,folder_key,payload_json,latest_title,artist,is_present,source_format,format_status '
+                'FROM songs WHERE root_id=?',
+                (root_id,),
+            )
         }
     for song in cache.songs:
         root_id = root_ids.get(song.root)
@@ -244,23 +264,57 @@ def sync_external(db, cache: song_cache.SongCache) -> dict:
         details = {'pack_id': song.pack_id, 'song_key': song.song_key, 'format': song.format, 'file_id': song.file_id}
         key = song_folder_key(song.relative_folder, song.song_key)
         row = known[root_id].get(key)
+        source_format, format_status = _song_format_fields(song.format)
+        wanted_title = song.title or None
+        wanted_artist = song.artist or None
         if row is None:
             song_id = _insert_custom_song(
                 db, root_id, packs[(root_id, group)], song.relative_folder, song.song_key, group,
                 song.title, song.artist, song.format, details,
             )
-            known[root_id][key] = {'song_id': song_id, 'folder_key': key, 'payload_json': None,
-                                   'latest_title': song.title or None, 'artist': song.artist or None}
+            known[root_id][key] = {
+                'song_id': song_id,
+                'folder_key': key,
+                'payload_json': _game_payload(song.title, details),
+                'latest_title': wanted_title,
+                'artist': wanted_artist,
+                'is_present': 1,
+                'source_format': source_format,
+                'format_status': format_status,
+            }
             stats['external_added'] += 1
         else:
             song_id = row['song_id']
             # Rows the old SONG scanner created keep its titles; ours follow the game.
             payload = json.loads(row['payload_json']) if row['payload_json'] else {}
-            if 'game_cache' in payload and (row['latest_title'], row['artist']) != (song.title or None, song.artist or None):
-                db.execute(
-                    'UPDATE songs SET latest_title=?,saved_title=?,artist=?,payload_json=?,is_present=1 WHERE song_id=?',
-                    (song.title or None, song.title or None, song.artist or None, _game_payload(song.title, details), song_id),
-                )
+            if 'game_cache' in payload:
+                if (
+                    (row['latest_title'], row['artist']) != (wanted_title, wanted_artist)
+                    or row['is_present'] != 1
+                    or (row['source_format'], row['format_status']) != (source_format, format_status)
+                ):
+                    db.execute(
+                        'UPDATE songs SET latest_title=?,saved_title=?,artist=?,payload_json=?,'
+                        'source_format=?,format_status=?,is_present=1 WHERE song_id=?',
+                        (
+                            wanted_title,
+                            wanted_title,
+                            wanted_artist,
+                            _game_payload(song.title, details),
+                            source_format,
+                            format_status,
+                            song_id,
+                        ),
+                    )
+                    row['latest_title'] = wanted_title
+                    row['artist'] = wanted_artist
+                    row['source_format'] = source_format
+                    row['format_status'] = format_status
+                    row['is_present'] = 1
+                    stats['external_updated'] += 1
+            elif row['is_present'] != 1:
+                db.execute('UPDATE songs SET is_present=1 WHERE song_id=?', (song_id,))
+                row['is_present'] = 1
                 stats['external_updated'] += 1
         for chart in song.charts:
             if 0 <= chart.slot < len(SLOT_LABELS):
@@ -282,7 +336,7 @@ class Unresolved(ValueError):
 
 def parse_line(raw: bytes) -> dict:
     try:
-        data = json.loads(raw.decode('utf-8'))
+        data = json.loads(_normalize_line(raw).decode('utf-8'))
     except (UnicodeDecodeError, ValueError) as error:
         raise ResultLineError('不是合法的 JSON') from error
     if not isinstance(data, dict) or data.get('v') not in RESULT_VERSIONS:
@@ -386,7 +440,7 @@ class _Resolver:
 
 def line_identity(raw: bytes) -> tuple[str, str, str]:
     """(line sha256, review_id, session_id): the same line always maps to the same record."""
-    line_sha = hashlib.sha256(raw).hexdigest()
+    line_sha = hashlib.sha256(_normalize_line(raw)).hexdigest()
     return line_sha, REVIEW_PREFIX + line_sha, SESSION_PREFIX + line_sha[:40]
 
 
@@ -397,6 +451,7 @@ def already_imported(db, raw: bytes) -> bool:
 
 def import_line(db, data: dict, raw: bytes, *, source_path: str, offset: int, resolver: _Resolver) -> dict | None:
     """Insert one result line; None when it was already imported."""
+    raw = _normalize_line(raw)
     line_sha, review_id, session_id = line_identity(raw)
     if already_imported(db, raw):
         return None
@@ -532,9 +587,57 @@ def _read_json(path: Path, default):
 
 def _write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(temporary, path)
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    temp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=path.parent,
+            prefix=path.name + '.',
+            suffix='.tmp',
+            delete=False,
+        ) as handle:
+            temp_path = handle.name
+            handle.write(payload)
+            handle.flush()
+        os.replace(temp_path, path)
+    except BaseException:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _rejected_key(item: dict) -> tuple:
+    offset = item.get('offset')
+    if offset is not None:
+        return (item.get('file'), offset)
+    return (item.get('file'), None, item.get('reason'))
+
+
+def _normalize_rejected(items) -> list[dict]:
+    if not isinstance(items, list):
+        return []
+    normalized: list[dict] = []
+    seen: set[tuple] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = _rejected_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(dict(item))
+        if len(normalized) >= MAX_REJECTED:
+            break
+    return normalized
+
+
+def _merge_rejected(existing, incoming) -> list[dict]:
+    return _normalize_rejected(list(reversed(incoming)) + _normalize_rejected(existing))
 
 
 def _stamp(path: Path):
@@ -560,44 +663,65 @@ class GameSync:
         self.interval = interval
         self.event_feed = event_feed if event_feed is not None else RecordEventFeed()
         self._lock = threading.Lock()
+        self._settings_lock = threading.RLock()
         self._run_lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
         self._status = {
             'state': 'idle', 'last_sync_at': None, 'last_error': None, 'imported_total': 0,
-            'last_imported': [], 'pending': [], 'rejected': [], 'catalog': None, 'characters': [], 'last_run': None,
+            'last_imported': [], 'pending': [], 'rejected': self._load_persisted_rejected(),
+            'catalog': None, 'characters': [], 'last_run': None,
         }
 
     # -- settings
 
+    def _load_persisted_rejected(self) -> list[dict]:
+        state = _read_json(self.state_path, {})
+        if not isinstance(state, dict):
+            return []
+        game_dir = self.game_dir()
+        if game_dir and state.get('game_dir') != game_dir:
+            return []
+        return _normalize_rejected(state.get('rejected'))
+
     def _settings(self) -> dict:
-        settings = _read_json(self.settings_path, {})
+        with self._settings_lock:
+            settings = _read_json(self.settings_path, {})
         return settings if isinstance(settings, dict) else {}
 
+    def _settings_pair(self) -> tuple[str, str]:
+        settings = self._settings()
+        game_dir = settings.get('game_dir')
+        character = settings.get('character')
+        return (
+            game_dir if isinstance(game_dir, str) else '',
+            character if isinstance(character, str) else '',
+        )
+
     def game_dir(self) -> str:
-        value = self._settings().get('game_dir')
-        return value if isinstance(value, str) else ''
+        return self._settings_pair()[0]
 
     def character(self) -> str:
-        value = self._settings().get('character')
-        return value if isinstance(value, str) else ''
+        return self._settings_pair()[1]
 
     def configure(self, game_dir: str, character: str | None = None, *, wake: bool = True) -> dict:
         """Save the game folder and whose results to follow (default: the most recently played)."""
         folder = resolve(game_dir)
         characters = folder.characters()
         keys = {c.key for c in characters}
-        if character:
-            if character not in keys:
-                raise GameFolderError('這個遊戲資料夾裡沒有這個角色。')
-            chosen = character
-        elif self.game_dir() == str(folder.game_dir) and self.character() in keys:
-            chosen = self.character()
-        else:
-            picked = default_character(characters)
-            chosen = picked.key if picked else ''
-        _write_json(self.settings_path, {'game_dir': str(folder.game_dir), 'character': chosen})
+        with self._settings_lock:
+            current_dir, current_char = self._settings_pair()
+            if character:
+                if character not in keys:
+                    raise GameFolderError('這個遊戲資料夾裡沒有這個角色。')
+                chosen = character
+            elif current_dir == str(folder.game_dir) and current_char in keys:
+                chosen = current_char
+            else:
+                picked = default_character(characters)
+                chosen = picked.key if picked else ''
+            _write_json(self.settings_path, {'game_dir': str(folder.game_dir), 'character': chosen})
         self._set(characters=self._character_list(characters, chosen))
         if wake:
             self.trigger()
@@ -634,11 +758,13 @@ class GameSync:
     def selected_character(self, folder: GameFolder) -> CharacterResults | None:
         """The configured character; an unset or vanished choice falls back to the default and is saved."""
         characters = folder.characters()
-        chosen = next((c for c in characters if c.key == self.character()), None)
-        if chosen is None:
-            chosen = default_character(characters)
-            if chosen is not None:
-                _write_json(self.settings_path, {'game_dir': str(folder.game_dir), 'character': chosen.key})
+        with self._settings_lock:
+            current_dir, current_char = self._settings_pair()
+            chosen = next((c for c in characters if c.key == current_char), None)
+            if chosen is None:
+                chosen = default_character(characters)
+                if chosen is not None and (not current_dir or current_dir == str(folder.game_dir)):
+                    _write_json(self.settings_path, {'game_dir': str(folder.game_dir), 'character': chosen.key})
         return chosen
 
     # -- thread
@@ -682,8 +808,7 @@ class GameSync:
     def status(self) -> dict:
         with self._lock:
             status = json.loads(json.dumps(self._status, ensure_ascii=False))
-        status['game_dir'] = self.game_dir()
-        status['character'] = self.character()
+        status['game_dir'], status['character'] = self._settings_pair()
         selected = next((c for c in status.get('characters', []) if c.get('selected')), None)
         status['character_name'] = selected['name'] if selected else None
         status['character_label'] = selected['label'] if selected else None
@@ -720,11 +845,12 @@ class GameSync:
                 self._set(state='error', last_error=str(error))
                 return self.status()
             state = _read_json(self.state_path, {})
-            if state.get('game_dir') != str(folder.game_dir):
-                state = {'game_dir': str(folder.game_dir), 'files': {}, 'catalog': {}, 'pending': {}}
+            if not isinstance(state, dict) or state.get('game_dir') != str(folder.game_dir):
+                state = {'game_dir': str(folder.game_dir), 'files': {}, 'catalog': {}, 'pending': {}, 'rejected': []}
             state.setdefault('files', {})
             state.setdefault('catalog', {})
             state.setdefault('pending', {})
+            state['rejected'] = _normalize_rejected(state.get('rejected'))
             self._set(state='syncing', last_error=None)
             catalog_error = None
             try:
@@ -733,18 +859,20 @@ class GameSync:
                 catalog_stats = None
                 catalog_error = '歌單同步失敗：' + str(error)
             imported, rejected = self._sync_results(folder, state)
+            state['rejected'] = _merge_rejected(state.get('rejected'), rejected)
             _write_json(self.state_path, state)
+            characters = self._character_list(folder.characters(), self.character())
             with self._lock:
                 self._status['imported_total'] += len(imported)
                 if imported:
                     self._status['last_imported'] = (imported + self._status['last_imported'])[:20]
-                self._status['rejected'] = (rejected + self._status['rejected'])[:20]
+                self._status['rejected'] = list(state['rejected'])
                 self._status['pending'] = [
                     {'file': key.rsplit('#', 1)[0], 'reason': item.get('reason')} for key, item in state['pending'].items()
                 ][:20]
                 if catalog_stats is not None:
                     self._status['catalog'] = catalog_stats
-                self._status['characters'] = self._character_list(folder.characters(), self.character())
+                self._status['characters'] = characters
                 self._status['last_run'] = {
                     'imported': len(imported), 'rejected': len(rejected), 'pending': len(state['pending']),
                     'catalog_changed': catalog_stats is not None,
@@ -809,7 +937,11 @@ class GameSync:
             batches = []
             for key, new_offset, lines, pending in work:
                 retry = [(int(k.rsplit('#', 1)[1]), v['line'].encode('utf-8')) for k, v in pending.items()]
-                todo = [(position, raw) for position, raw in retry + lines if raw.strip()]
+                todo = [
+                    (position, normalized)
+                    for position, raw in retry + lines
+                    if (normalized := _normalize_line(raw)).strip()
+                ]
                 batches.append((key, new_offset, todo))
             if any(not already_imported(db, raw) for _, _, todo in batches for _, raw in todo):
                 # The backup must see exactly what this transaction sees: take it before any write.
