@@ -2,7 +2,7 @@
 
 # 熱舞 Online 個人成績單與成長履歷
 
-版本 `0.15.2`，資料庫為 SQLite Schema 11（13 張資料表、`difficulty_bests` view、7 個索引與 8 個觸發器）。
+版本 `0.15.2`，資料庫為 SQLite Schema 12（13 張資料表、`difficulty_bests` view、8 個索引與 8 個觸發器，啟用 WAL 模式）。
 
 初次安裝請先閱讀 [使用手冊](docs/USER_GUIDE.md) 或 [朋友安裝與使用說明](docs/FRIEND_SETUP.md)。
 
@@ -96,7 +96,7 @@ python -m dance_results.official_import --csv '.\song_table.csv' --import
 資料庫設計為 `Pack -> Song -> GameDifficulty -> PlayRecord`（Schema 11 另支援自製曲無目錄譜面時由 `PlayRecord.song_id` 直接綁定歌曲）。完整資料表、索引、觸發器與遷移步驟見 [docs/DATABASE.md](docs/DATABASE.md)。
 
 - 每個 `SongFolder` 是獨立歌曲，以根目錄與相對資料夾路徑識別。同名、同 Artist 或同檔案雜湊都不跨資料夾合併。
-- 舊版資料庫（Schema 1 至 10）開啟時會逐版先備份並驗證雜湊再升級至 Schema 11，失敗自動回滾。
+- 舊版資料庫（Schema 1 至 11）開啟時會逐版先備份並驗證雜湊再升級至 Schema 12，失敗自動回滾。
 - 檔案掃描只從 `.sm`、`.dwi`、`.osu` 讀取歌名與作者，不遞迴歌曲資料夾內的子目錄，不追蹤符號連結，單檔上限 64 MiB。
 - 完整掃描找不到的來源只標記 `is_present = 0`，保留歌曲 ID、難度與歷史成績。
 
@@ -115,7 +115,7 @@ python -X utf8 -m unittest discover -s tests
 - [使用手冊](docs/USER_GUIDE.md)
 - [朋友安裝與使用說明](docs/FRIEND_SETUP.md)
 - [遊戲資料夾模式](docs/GAME_RESULTS.md)
-- [SQLite Schema 11 資料模型](docs/DATABASE.md)
+- [SQLite Schema 12 資料模型](docs/DATABASE.md)
 - [官方 K 模式匯入說明](docs/OFFICIAL_IMPORT.md)
 - [已確認需求](docs/REQUIREMENTS.md)
 - [驗證紀錄](docs/VALIDATION.md)

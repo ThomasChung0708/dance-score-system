@@ -61,6 +61,14 @@ class LibraryService:
         self._cache={}
         self._scan={'status':'idle'}
 
+    @property
+    def write_lock(self) -> threading.Lock:
+        return self._write_lock
+
+    def invalidate_cache(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
+
     def open(self,read_only=True):
         if read_only and not self.path.is_file():
             raise LibraryError(
@@ -83,8 +91,18 @@ class LibraryService:
         return row
 
     def _stamp(self):
-        return tuple((p.stat().st_mtime_ns,p.stat().st_size) if p.exists() else None
-                     for p in (self.path,Path(str(self.path)+'-wal')))
+        try:
+            main_stat = self.path.stat()
+            main = (main_stat.st_mtime_ns, main_stat.st_size)
+        except FileNotFoundError:
+            main = None
+        wal_path = Path(str(self.path) + '-wal')
+        try:
+            wal_stat = wal_path.stat()
+            wal = (wal_stat.st_mtime_ns, wal_stat.st_size) if wal_stat.st_size > 0 else None
+        except FileNotFoundError:
+            wal = None
+        return (main, wal)
 
     def _catalog(self,root_id):
         # root_id None = every song location together (official, ADDON\SONG, StepMania, osu...).
@@ -289,7 +307,7 @@ class LibraryService:
                 report=scan_library(root,progress=progress,**({'defer_not_ready':True} if defer_not_ready else {}))
                 with self.open(False) as library:library.sync(report)
                 diagnostics=[*report.diagnostics,*[d for s in report.songs for d in s.diagnostics],*[d for f in report.files for d in f.diagnostics]]
-                with self._cache_lock:self._cache.clear()
+                self.invalidate_cache()
                 with self._scan_lock:self._scan={'status':'completed','job_id':job_id,'root_id':root_id,'processed':len(report.files),
                     'scan_id':report.database['scan_id'],
                     'scan_scope':'whole_song_root','deferred_sources':sum(d.code=='SOURCE_NOT_READY' for d in report.diagnostics),
@@ -320,6 +338,6 @@ class LibraryService:
         try:
             try:result=import_catalog(self.path,catalog,expected_sha256=body['expected_sha256'])
             except ValueError as error:raise LibraryError(str(error),409) from error
-            with self._cache_lock:self._cache.clear()
+            self.invalidate_cache()
             return result
         finally:self._write_lock.release()

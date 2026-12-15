@@ -15,7 +15,57 @@ from uuid import uuid4
 
 KEEP_BACKUPS = 10
 PRUNABLE_BACKUP_LABELS = frozenset({'pre-game-sync', 'pre-submit'})
+BUSY_TIMEOUT_MS = 10000
 logger = logging.getLogger(__name__)
+
+
+def format_wal_open_error(
+    path: Path,
+    exc: sqlite3.OperationalError,
+) -> sqlite3.OperationalError | None:
+    message = str(exc)
+    if (
+        'unable to open database file' in message.lower()
+        and '無法開啟資料庫' not in message
+        and path.exists()
+    ):
+        return sqlite3.OperationalError(
+            f'無法開啟資料庫（WAL 模式需要資料庫所在資料夾具備建立 -wal/-shm 檔案的權限）：{path} ({message})'
+        )
+    return None
+
+
+def open_readonly_connection(
+    path: Path | str,
+    timeout: float = 10.0,
+) -> sqlite3.Connection:
+    resolved = Path(path).expanduser().resolve()
+    try:
+        connection = sqlite3.connect(
+            f'{resolved.as_uri()}?mode=ro',
+            uri=True,
+            timeout=timeout,
+        )
+    except sqlite3.OperationalError as exc:
+        diagnostic = format_wal_open_error(resolved, exc)
+        if diagnostic is not None:
+            raise diagnostic from exc
+        raise
+    try:
+        busy_ms = max(0, int(round(timeout * 1000)))
+        connection.execute(f'PRAGMA busy_timeout={busy_ms}')
+        connection.execute('PRAGMA query_only=ON')
+        connection.execute('PRAGMA user_version').fetchone()
+    except sqlite3.OperationalError as exc:
+        connection.close()
+        diagnostic = format_wal_open_error(resolved, exc)
+        if diagnostic is not None:
+            raise diagnostic from exc
+        raise
+    except BaseException:
+        connection.close()
+        raise
+    return connection
 
 
 def prune_backups(
@@ -115,11 +165,14 @@ def verified_backup(db,path,label):
     target=directory/f'{path.stem}.{label}.{stamp}.{uuid4().hex[:8]}.sqlite3'
     created = False
     try:
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as source:
+        with closing(open_readonly_connection(path)) as source:
             target.touch(exist_ok=False)
             created = True
-            with closing(sqlite3.connect(target)) as backup:
-                source.backup(backup);check_integrity(backup)
+            with closing(sqlite3.connect(target, timeout=10.0)) as backup:
+                backup.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_MS}')
+                source.backup(backup)
+                backup.execute('PRAGMA journal_mode=DELETE')
+                check_integrity(backup)
                 if audit(backup)!=before or backup.execute('PRAGMA user_version').fetchone()[0]!=db.execute('PRAGMA user_version').fetchone()[0]:
                     raise ValueError('SQLite 備份稽核失敗，未繼續寫入。')
     except BaseException:
