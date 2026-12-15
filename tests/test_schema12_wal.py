@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,7 +26,12 @@ from dance_results.migrations_v9 import migrate_v8
 from dance_results.migrations_v10 import migrate_v9
 from dance_results.migrations_v11 import migrate_v10
 from dance_results.monitor_tracking import atomic_json
-from dance_results.sqlite_safety import audit, check_integrity, verified_backup
+from dance_results.sqlite_safety import (
+    audit,
+    check_integrity,
+    open_readonly_connection,
+    verified_backup,
+)
 
 
 SHA64_A = 'a' * 64
@@ -365,6 +371,191 @@ class WalAndReadonlyConnectionTests(unittest.TestCase):
                 db.execute('PRAGMA journal_mode').fetchone()[0].lower(),
                 'delete',
             )
+
+    def test_delete_mode_db_skips_wal_when_folder_forbids_file_creation(self):
+        with LibraryDatabase(self.db_path) as lib:
+            _seed_catalog(lib.connection)
+            lib.connection.execute('PRAGMA journal_mode=DELETE')
+        self.assertEqual(self.db_path.read_bytes()[18], 1)
+
+        with patch(
+            'dance_results.database.os.open',
+            side_effect=PermissionError('Access is denied'),
+        ):
+            with LibraryDatabase(self.db_path) as lib:
+                self.assertEqual(
+                    lib.connection.execute('PRAGMA journal_mode').fetchone()[0].lower(),
+                    'delete',
+                )
+                title = lib.connection.execute(
+                    'SELECT latest_title FROM songs WHERE song_id=100'
+                ).fetchone()[0]
+                self.assertEqual(title, 'Official Song')
+
+        self.assertEqual(self.db_path.read_bytes()[18], 1)
+        with LibraryDatabase(self.db_path, read_only=True) as reader:
+            self.assertEqual(
+                reader.connection.execute(
+                    'SELECT latest_title FROM songs WHERE song_id=100'
+                ).fetchone()[0],
+                'Official Song',
+            )
+        with closing(open_readonly_connection(self.db_path)) as conn:
+            self.assertEqual(
+                conn.execute('SELECT latest_title FROM songs WHERE song_id=100').fetchone()[0],
+                'Official Song',
+            )
+
+    def test_existing_db_unable_to_open_raises_chinese_wal_diagnostic(self):
+        with LibraryDatabase(self.db_path) as lib:
+            _seed_catalog(lib.connection)
+        resolved_str = str(self.db_path.resolve())
+        raw_error = sqlite3.OperationalError('unable to open database file')
+
+        with patch('dance_results.sqlite_safety.sqlite3.connect', side_effect=raw_error):
+            for label, opener in (
+                ('open_readonly_connection', lambda: open_readonly_connection(self.db_path)),
+                ('LibraryDatabase(read_only=True)', lambda: LibraryDatabase(self.db_path, read_only=True)),
+            ):
+                with self.subTest(case=label):
+                    with self.assertRaises(sqlite3.OperationalError) as raised:
+                        opener()
+                    msg = str(raised.exception)
+                    self.assertIn('無法開啟資料庫', msg)
+                    self.assertIn('WAL', msg)
+                    self.assertIn('-wal/-shm', msg)
+                    self.assertIn(resolved_str, msg)
+                    self.assertIn('unable to open database file', msg)
+                    self.assertEqual(msg.count('無法開啟資料庫'), 1)
+                    self.assertIs(raised.exception.__cause__, raw_error)
+
+        with patch('dance_results.database.sqlite3.connect', side_effect=raw_error):
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                LibraryDatabase(self.db_path, read_only=False)
+            msg = str(raised.exception)
+            self.assertIn('無法開啟資料庫', msg)
+            self.assertIn('WAL', msg)
+            self.assertIn('-wal/-shm', msg)
+            self.assertIn(resolved_str, msg)
+            self.assertIn('unable to open database file', msg)
+            self.assertIs(raised.exception.__cause__, raw_error)
+
+        missing = self.base / 'missing.sqlite3'
+        with self.assertRaises(sqlite3.OperationalError) as raised:
+            open_readonly_connection(missing)
+        self.assertNotIn('無法開啟資料庫', str(raised.exception))
+
+    def test_non_creatable_folder_acl_keeps_delete_db_openable_and_explains_wal_failure(self):
+        restricted = self.base / 'restricted'
+        restricted.mkdir()
+        wal_db = restricted / 'wal_library.sqlite3'
+        delete_db = restricted / 'delete_library.sqlite3'
+
+        with LibraryDatabase(wal_db) as lib:
+            _seed_catalog(lib.connection)
+        with LibraryDatabase(delete_db) as lib:
+            _seed_catalog(lib.connection)
+            lib.connection.execute('PRAGMA journal_mode=DELETE')
+
+        self.assertEqual(wal_db.read_bytes()[18], 2)
+        self.assertEqual(delete_db.read_bytes()[18], 1)
+
+        if os.name == 'nt':
+            who = subprocess.run(
+                ['whoami'],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            principal = who.stdout.strip() or os.environ.get('USERNAME', '')
+            if not principal:
+                self.skipTest('Cannot determine Windows user principal for icacls test')
+
+            def restore_acl() -> None:
+                subprocess.run(
+                    ['icacls', str(restricted), '/remove:d', principal],
+                    capture_output=True,
+                    check=False,
+                )
+
+            self.addCleanup(restore_acl)
+            deny = subprocess.run(
+                ['icacls', str(restricted), '/deny', f'{principal}:(WD,AD)'],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if deny.returncode != 0:
+                self.skipTest(f'icacls deny unsupported in this environment: {deny.stderr}')
+        else:
+            original_mode = restricted.stat().st_mode
+
+            def restore_acl() -> None:
+                try:
+                    os.chmod(restricted, original_mode)
+                except OSError:
+                    pass
+
+            self.addCleanup(restore_acl)
+            os.chmod(restricted, 0o555)
+
+        try:
+            probe = restricted / 'acl_check.tmp'
+            try:
+                probe.write_text('x', encoding='utf-8')
+            except PermissionError:
+                pass
+            else:
+                probe.unlink(missing_ok=True)
+                self.skipTest('Folder permission restriction did not block file creation')
+
+            with LibraryDatabase(delete_db, read_only=False) as lib:
+                self.assertEqual(
+                    lib.connection.execute('PRAGMA journal_mode').fetchone()[0].lower(),
+                    'delete',
+                )
+                self.assertEqual(
+                    lib.connection.execute(
+                        'SELECT latest_title FROM songs WHERE song_id=100'
+                    ).fetchone()[0],
+                    'Official Song',
+                )
+            self.assertEqual(delete_db.read_bytes()[18], 1)
+
+            with LibraryDatabase(delete_db, read_only=True) as reader:
+                self.assertEqual(
+                    reader.connection.execute(
+                        'SELECT latest_title FROM songs WHERE song_id=100'
+                    ).fetchone()[0],
+                    'Official Song',
+                )
+            with closing(open_readonly_connection(delete_db)) as conn:
+                self.assertEqual(
+                    conn.execute(
+                        'SELECT latest_title FROM songs WHERE song_id=100'
+                    ).fetchone()[0],
+                    'Official Song',
+                )
+
+            wal_resolved = str(wal_db.resolve())
+            for label, opener in (
+                ('open_readonly_connection', lambda: open_readonly_connection(wal_db)),
+                ('LibraryDatabase(read_only=True)', lambda: LibraryDatabase(wal_db, read_only=True)),
+                ('LibraryDatabase(read_only=False)', lambda: LibraryDatabase(wal_db, read_only=False)),
+            ):
+                with self.subTest(wal_open=label):
+                    with self.assertRaises(sqlite3.OperationalError) as raised:
+                        opener()
+                    msg = str(raised.exception)
+                    self.assertIn('無法開啟資料庫', msg)
+                    self.assertIn('WAL', msg)
+                    self.assertIn('-wal/-shm', msg)
+                    self.assertIn(wal_resolved, msg)
+                    self.assertIn('unable to open database file', msg)
+                    self.assertEqual(msg.count('無法開啟資料庫'), 1)
+                    self.assertIsInstance(raised.exception.__cause__, sqlite3.OperationalError)
+        finally:
+            restore_acl()
 
 
 class LibraryServiceInterfaceTests(unittest.TestCase):

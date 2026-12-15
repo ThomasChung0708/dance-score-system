@@ -19,20 +19,49 @@ BUSY_TIMEOUT_MS = 10000
 logger = logging.getLogger(__name__)
 
 
+def format_wal_open_error(
+    path: Path,
+    exc: sqlite3.OperationalError,
+) -> sqlite3.OperationalError | None:
+    message = str(exc)
+    if (
+        'unable to open database file' in message.lower()
+        and '無法開啟資料庫' not in message
+        and path.exists()
+    ):
+        return sqlite3.OperationalError(
+            f'無法開啟資料庫（WAL 模式需要資料庫所在資料夾具備建立 -wal/-shm 檔案的權限）：{path} ({message})'
+        )
+    return None
+
+
 def open_readonly_connection(
     path: Path | str,
     timeout: float = 10.0,
 ) -> sqlite3.Connection:
     resolved = Path(path).expanduser().resolve()
-    connection = sqlite3.connect(
-        f'{resolved.as_uri()}?mode=ro',
-        uri=True,
-        timeout=timeout,
-    )
+    try:
+        connection = sqlite3.connect(
+            f'{resolved.as_uri()}?mode=ro',
+            uri=True,
+            timeout=timeout,
+        )
+    except sqlite3.OperationalError as exc:
+        diagnostic = format_wal_open_error(resolved, exc)
+        if diagnostic is not None:
+            raise diagnostic from exc
+        raise
     try:
         busy_ms = max(0, int(round(timeout * 1000)))
         connection.execute(f'PRAGMA busy_timeout={busy_ms}')
         connection.execute('PRAGMA query_only=ON')
+        connection.execute('PRAGMA user_version').fetchone()
+    except sqlite3.OperationalError as exc:
+        connection.close()
+        diagnostic = format_wal_open_error(resolved, exc)
+        if diagnostic is not None:
+            raise diagnostic from exc
+        raise
     except BaseException:
         connection.close()
         raise

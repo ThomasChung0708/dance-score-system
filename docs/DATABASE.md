@@ -144,6 +144,23 @@ erDiagram
 - `custom-judged-v1` 在正常完成時以 `judged_total = perfect + cool + bad + miss` 計算自訂 `max_score = 2 * judged_total`，並以 `ex_score = 2 * perfect + cool` 計分。`FAILED` 不以部分判定推算完整 MAX。
 - 同一批次有新成績匯入前會建立並驗證 `data/backups/library.pre-game-sync.*.sqlite3` 備份。正式提交前會建立 `pre-submit` 備份。備份檔案使用 `PRAGMA journal_mode = DELETE` 保持單檔快照，兩類備份皆自動保留最新 10 份。
 
+## WAL 模式與手動還原備份
+
+### 手動還原備份步驟
+
+備份檔案（`data/backups/<backup>.sqlite3`）為 `DELETE` 模式的單檔快照，但使用中的 `library.sqlite3` 採 SQLite WAL 模式，同目錄下可能存在 `library.sqlite3-wal` 與 `library.sqlite3-shm`。手動還原時請務必依序執行：
+
+1. 先完全關閉 DanceScore，確認沒有任何連線正在使用資料庫。
+2. 若 `library.sqlite3` 旁存在 `library.sqlite3-wal` 或 `library.sqlite3-shm`，先將這兩個檔案刪除。
+3. 最後再將 `data/backups/<backup>.sqlite3` 複製覆蓋 `library.sqlite3`。
+
+若未先刪除舊的 `library.sqlite3-wal`，下次開啟時 SQLite 會把殘留的 WAL 紀錄重放到剛還原的備份檔上，導致還原失效並混入新舊資料。
+
+### WAL 資料夾需求
+
+- 請將 `data/` 放在本機磁碟上，勿直接從 SMB／NAS 等網路磁碟執行（SQLite WAL 共享記憶體鎖定不支援網路檔案系統）。
+- 資料庫所在資料夾必須具備建立檔案的權限，以供 SQLite 建立 `-wal` 與 `-shm` 檔案。若既有資料庫尚未切換為 WAL 且資料夾不允許建立新檔，程式會保留原本的 journal 模式；若資料庫已啟用 WAL 但資料夾權限不足，開啟時會回報明確的權限錯誤訊息。
+
 ## Migration 歷程（Schema 1 至 12）
 
 新建立的空資料庫在 `LibraryDatabase.__init__` 中從 Schema 1 依序套用全部遷移至 Schema 12，完成後對檔案型可寫資料庫啟用 `PRAGMA journal_mode = WAL`。既有資料庫開啟時會依序逐版升級，每一步皆在獨立交易內執行：
