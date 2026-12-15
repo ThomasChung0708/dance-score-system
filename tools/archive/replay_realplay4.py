@@ -28,7 +28,7 @@ from dance_results.result_ocr import recognize_result, refine_footer_title
 from dance_results.submissions import SubmissionService
 from dance_results.verified_auto import automatic_request
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 
 
 def read(path):

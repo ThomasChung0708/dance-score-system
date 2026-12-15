@@ -31,7 +31,7 @@ from dance_results.submissions import SubmissionService
 from dance_results.verified_auto import automatic_request
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT/'data/library-live-1930.sqlite3'
 OUT = ROOT/'reports/round34'
 SESSIONS = (
