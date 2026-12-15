@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-ROOT=Path(__file__).resolve().parent.parent
+ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'reports/phase5a1'
 FILES=['dance_results/note_evidence.py','dance_results/ocr_matching.py','dance_results/result_review.py',
        'dance_results/monitor_ocr.py','dance_results/monitor_tracking.py','dance_results/monitor.py',

@@ -7,7 +7,7 @@ import sqlite3
 from dance_results.achievements import progress_for_songs
 from dance_results.recent_updates import recent_updates
 
-ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'reports/phase5d2'
+ROOT=Path(__file__).resolve().parents[2];OUT=ROOT/'reports/phase5d2'
 
 
 def run():

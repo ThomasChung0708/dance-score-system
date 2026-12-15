@@ -38,7 +38,7 @@ from dance_results.verified_auto import automatic_request
 from .round34_jp_replay import readonly, read, seconds
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT/'reports/round35/fix'
 SOURCE = ROOT/'data/library-live-1617.sqlite3'
 CASES = [('d7c35757', 4381), ('6b7dd400', 1982), ('c5dbf34f', 4280), ('7026885e', None)]
