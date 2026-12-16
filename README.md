@@ -2,9 +2,9 @@
 
 # 熱舞 Online 個人成績單與成長履歷
 
-版本 `0.15.2`，資料庫為 SQLite Schema 12（13 張資料表、`difficulty_bests` view、8 個索引與 8 個觸發器，啟用 WAL 模式）。
+版本 `1.1.3`，資料庫為 SQLite Schema 12（13 張資料表、`difficulty_bests` view、8 個索引與 8 個觸發器，啟用 WAL 模式）。
 
-初次安裝請先閱讀 [使用手冊](docs/USER_GUIDE.md) 或 [朋友安裝與使用說明](docs/FRIEND_SETUP.md)。
+本工具以遊戲資料夾同步作為唯一成績來源。初次安裝請先閱讀 [使用手冊](docs/USER_GUIDE.md)。
 
 ## 使用 DanceScore.exe（推薦，免安裝 Python）
 
@@ -18,16 +18,16 @@
 
 - 讀取 `dance_Data\StreamingAssets\song_table.csv`（官方 K 模式歌單）、`<DATA>\CACHE\external_song_cache.json`（外部歌曲與歌包快取）與 `<DATA>\PROFILE\...\<角色>\results.jsonl`（每場結算紀錄）。詳細格式見 [遊戲資料夾模式](docs/GAME_RESULTS.md)。
 - 資料庫存放在 `DanceScore.exe` 旁的 `data\library.sqlite3`。請自行備份 `data` 資料夾，不要分享給他人。更新版本時只替換 `DanceScore.exe` 並保留 `data`。
-- 網頁提供三個主要頁面：歌曲庫（`/`）、歷史成績（`/history`）與遊玩次數（`/plays`）。背景有新成績寫入時，各頁面自動刷新分數、燈號與成長履歷並顯示通知卡片。
-- `DanceScore.exe` 不含 OCR 套件。自行打包執行檔時，使用 Python 3.11 雙擊 `BuildExe.cmd`，產物會輸出在 `dist\DanceScore.exe`。
+- 網頁提供四個主要頁面：歌曲庫（`/`）、歷史成績（`/history`）、遊玩次數（`/plays`）與個人統計（`/stats`）。背景有新成績寫入時，各頁面自動刷新分數、燈號與成長履歷並顯示通知卡片。
+- 在「個人統計」頁面或「遊戲資料夾」視窗中，可下載 CSV／JSON 成績匯出檔與經過完整性驗證的 SQLite 備份。
+- 自行打包執行檔時，使用 Python 3.11 雙擊 `BuildExe.cmd`，產物會輸出在 `dist\DanceScore.exe`。
 
 ## 計分、燈號與最佳成績規則
 
 正常完成且判定與歌曲身分已確認時，系統使用下列規則計算成績：
 
-- `judged_total = Perfect + Cool + Bad + Miss`
 - `EX Score = Perfect * 2 + Cool`
-- 自訂 MAX（`custom-judged-v1`）為 `judged_total * 2`，與遊戲官方原生 MAX 定義分開標示。
+- 遊戲資料夾同步以 `chartJudged` 計算 `MAX = chartJudged * 2`（`iidx-v2-independent-max`）。既有的舊版歷史 OCR 紀錄（含 `custom-judged-v1`）皆保留在資料庫中並照常顯示。
 - 距離 MAX 差距在 0 至 150 內顯示 `MAX -差值`，超過 150 顯示百分比（兩位小數）。
 
 最佳成績與保護規則如下：
@@ -35,8 +35,8 @@
 - **My Best Score** 與 **Best Clear Lamp** 完全獨立計算。具備完整 EX 證據的 `FAILED` 紀錄可以刷新最高 EX，不會覆蓋通關燈號。
 - 最佳燈號排序為 `ACP > AC > CLEAR > FAILED > UNPLAYED`。`FAILED` 不會由部分判定推算完整 MAX，未知時保持 `NULL`。
 - 同一歌曲與難度出現不同的 `judged_total` 時，系統保留原始紀錄，將該筆燈號設為 `PENDING` 並暫停該譜面的跨場次比較與最佳刷新。
-- 每次正式成績提交或遊戲同步批次寫入前，系統自動建立 SQLite 備份（保留最新 10 份），正式成績受資料表觸發器保護不可修改或刪除。
-- 歌曲庫的 **Recent Update** 列出最新 30 個首次建立或嚴格刷新 My Best 的歌曲與難度。歷史成績頁支援歌名與歌手搜尋、難度與燈號篩選，並可檢視原始結算證據。
+- 每次遊戲同步批次寫入新成績前，系統自動建立並驗證 SQLite 備份（保留最新 10 份），正式成績受資料表觸發器保護不可修改或刪除。
+- 歌曲庫的 **Recent Update** 列出最新 30 個首次建立或嚴格刷新 My Best 的歌曲與難度。歷史成績頁支援歌名與歌手搜尋、難度與燈號篩選，並可檢視原始結算資訊（舊版 OCR 紀錄若仍保留 `data\monitor\sessions` 也可檢視原圖）。
 
 ## 從原始碼執行
 
@@ -83,14 +83,6 @@ python -m dance_results.official_import --csv '.\song_table.csv'
 python -m dance_results.official_import --csv '.\song_table.csv' --import
 ```
 
-### OCR 監控與手動審核（僅原始碼備用流程）
-
-遊戲資料夾模式不需 OCR。若開發或特殊情境需要使用舊版視窗監控與結算 OCR，請在獨立的 Python 3.11 OCR 環境中從原始碼執行：
-
-- 雙擊 `MonitorGUI.cmd` 啟動監控介面，或在瀏覽器直接開啟 `/monitor` 與 `/reviews`（這兩個舊版路徑已從歌曲庫與歷史成績導覽列隱藏）。
-- 雙擊 `OCRStatic.cmd` 對 `tests/專案測試圖片/` 執行靜態截圖辨識，或執行 `OCRRegression.cmd` 跑 OCR 回歸測驗。
-- 監控只擷取遊戲視窗畫面，不讀取記憶體、不注入也不操作遊戲。詳細規則見 [Phase 4B 監控說明](docs/PHASE4B_MONITOR.md) 與 [Phase 5A 提交設計](docs/PHASE5A_SUBMISSIONS.md)。
-
 ## 資料庫與掃描邊界
 
 資料庫設計為 `Pack -> Song -> GameDifficulty -> PlayRecord`（Schema 11 另支援自製曲無目錄譜面時由 `PlayRecord.song_id` 直接綁定歌曲）。完整資料表、索引、觸發器與遷移步驟見 [docs/DATABASE.md](docs/DATABASE.md)。
@@ -108,12 +100,9 @@ python -m dance_results.official_import --csv '.\song_table.csv' --import
 python -X utf8 -m unittest discover -s tests
 ```
 
-使用專案 OCR 虛擬環境時，改用 `.venv-ocr\Scripts\python.exe -X utf8 -m unittest discover -s tests`。OCR 靜態回歸測試執行 `OCRRegression.cmd`。
-
 ## 相關文件
 
 - [使用手冊](docs/USER_GUIDE.md)
-- [朋友安裝與使用說明](docs/FRIEND_SETUP.md)
 - [遊戲資料夾模式](docs/GAME_RESULTS.md)
 - [SQLite Schema 12 資料模型](docs/DATABASE.md)
 - [官方 K 模式匯入說明](docs/OFFICIAL_IMPORT.md)

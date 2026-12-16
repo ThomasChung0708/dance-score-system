@@ -43,7 +43,7 @@
 
 # Phase 5C.1 驗證（0.11.1／schema 8）
 
-完整結果見 [Phase 5C.1](PHASE5C1_RESULT_PRIORITY.md) 與 `reports/phase5c1/validation.json`。
+完整結果原記錄於 Phase 5C.1（歷史 OCR 文件已移除）與 `reports/phase5c1/validation.json`。
 
 - 298 項自動化測試通過，包含 20 項新測試，所有測試正式提交使用隔離 SQLite。
 - 三張原始結算 PNG 重新 OCR：12/12 個 P/C/B/M 欄位符合已知值；原有低信心評級仍需人工確認。
@@ -61,7 +61,7 @@
 
 Schema 6→7 的 pre-v7 備份驗證及遷移逐表內容核對通過；原始 Pack／Song／來源／難度 ID 保留。開發期間正式程式另有掃描與四筆人工提交，全部保留，沒有還原至開工快照；隔離測試 ID 均不在正式庫。原始截圖雜湊相同。正式自動模式保持 MANUAL，沒有代替使用者啟用或提交。這次沒有受控的新一次真實遊玩端到端測試。
 
-詳見 [Phase 5C 操作、修改檔案與實玩驗證步驟](PHASE5C_AUTOMATION.md)、`reports/phase5c/validation.json`、`production-migration.json`、`gui-checks.json`、`real-ocr.json` 與 `unittest.log`。
+原詳細記錄見 Phase 5C 操作、修改檔案與實玩驗證步驟（歷史 OCR 文件已移除）、`reports/phase5c/validation.json`、`production-migration.json`、`gui-checks.json`、`real-ocr.json` 與 `unittest.log`。
 
 # Phase 5B 驗證（0.10.0／schema 6）
 
@@ -73,19 +73,19 @@ Schema 6→7 的 pre-v7 備份驗證及遷移逐表內容核對通過；原始 P
 
 **226 項自動化測試全部通過**（原 199＋新 27）。三張真實結算原圖重新 OCR、完整 SQLite 副本演練與實際 GUI 操作通過。Heart of Witch 保留 1194／1192 差異草稿，確認與正式提交均阻擋；Cagayake 在副本提交 MAX -3／AC，重送冪等。沒有新增一次真實遊玩端到端。
 
-無 migration，正式庫全表雜湊與開工時相同：41 Pack／4415 Song／2966 檔案來源／2538 官方來源／7612 難度／PlayRecord0；原始 Session／Review／圖片保持不變。新下載後的既有數量不回退至歷史報告。差異原因仍未確認，不放行特例。詳見 [Phase 5A.1](PHASE5A1_NOTES.md) 與 reports/phase5a1/。
+無 migration，正式庫全表雜湊與開工時相同：41 Pack／4415 Song／2966 檔案來源／2538 官方來源／7612 難度／PlayRecord0；原始 Session／Review／圖片保持不變。新下載後的既有數量不回退至歷史報告。差異原因仍未確認，不放行特例。原詳細記錄見 Phase 5A.1（歷史 OCR 文件已移除）與 reports/phase5a1/。
 
 # Phase 5A 正式提交驗證（0.9.0／schema 6）
 
 **199 項自動化測試通過**（原 173＋新增 26）。完整 SQLite 副本完成 5→6 migration、Cagayake／Astral 原圖回放提交、相同 Review 重送、多 Session 同分保存與 Record 後故意失敗整筆回滾；GUI 核對摘要、正式提交、NULL Cool 停用、歷史與實際後端重啟查詢通過。沒有新增一次真實遊玩端到端。
 
-正式庫已備份並安全遷移 schema 6；舊資料逐表投影相同、所有 ID／名稱／路徑保留，40 Pack／4,397 Song／2,930 檔案來源／2,538 官方來源／7,612 難度不變。正式 PlayRecord 仍為 0，既有 Pending Review 未自動提交。備份與驗證見 reports/phase5a/production-migration.json；測試與 GUI 證據見 reports/phase5a/report.md。操作與修改檔案見 [Phase 5A](PHASE5A_SUBMISSIONS.md)。
+正式庫已備份並安全遷移 schema 6；舊資料逐表投影相同、所有 ID／名稱／路徑保留，40 Pack／4,397 Song／2,930 檔案來源／2,538 官方來源／7,612 難度不變。正式 PlayRecord 仍為 0，既有 Pending Review 未自動提交。備份與驗證見 reports/phase5a/production-migration.json；測試與 GUI 證據見 reports/phase5a/report.md。操作與修改檔案原記錄於 Phase 5A（歷史 OCR 文件已移除）。
 
 # Phase 4C 多人補充驗證（0.8.1）
 
 完整自動化 **173 項通過**（新增 12 項多人／背景重掃／本人列測試）。25 張原始 PNG 分類 25/25，另重辨識保存的 Astral Paradox 真實 Session 原圖 11/11 欄位正確。舊多人 GAME OVER 圖的 Cool=1 仍保留 NULL；未宣稱所有數字皆可靠。正式庫逐表雜湊保持一致、schema 5 不變、PlayRecord 0；原始 PNG 保持相同 SHA-256。
 
-實際 SONG 全目錄在 SQLite 副本重掃兩次；既有 40 Pack／4,397 Song（含官方）／2,930 檔案來源的 ID、名稱與路徑保留。新檔案只匯入副本，不複製回正式庫。GUI 隔離回放驗證背景重掃、connect／其他 Pack 候選、人工選第二列與修正草稿後重新載入。這不是新一次真實多人遊玩端到端。最終統計及限制見 [多人補充](PHASE4C_MULTIPLAYER.md) 與 `reports/phase4c/multiplayer/report.md`。
+實際 SONG 全目錄在 SQLite 副本重掃兩次；既有 40 Pack／4,397 Song（含官方）／2,930 檔案來源的 ID、名稱與路徑保留。新檔案只匯入副本，不複製回正式庫。GUI 隔離回放驗證背景重掃、connect／其他 Pack 候選、人工選第二列與修正草稿後重新載入。這不是新一次真實多人遊玩端到端。最終統計及限制原記錄於 Phase 4C 多人補充（歷史 OCR 文件已移除）與 `reports/phase4c/multiplayer/report.md`。
 
 # Phase 4C 結算 OCR 與人工確認驗證（0.8.0，歷史報告）
 
@@ -95,7 +95,7 @@ LV 語意修正後完整回歸為 **161 項通過**（原 157＋4）。確認 ga
 
 隔離 SQLite 完整副本已測試審核、重新載入、重送同一筆 PlayRecord（ID 1／1）及寫入失敗整筆回滾。這不是正式成績寫入入口；正式 SQLite 全表保持不變，原始截圖未修改，沒有 migration。Phase 4B 的既有結算另作重新辨識，EX1673／MAX1676，預覽 MAX -3／AC，不將它計為本階段新實玩。
 
-Pack 顏色不再自動確認，加入 CONFIRMED／CANDIDATE／UNKNOWN 與獨立人工 Pack 確認；缺少受控 Hover／點選對照，仍需補拍。本階段未新增即時遊玩端到端驗證。完整修改、操作與限制見 [Phase 4C](PHASE4C_RESULTS.md)，逐圖 JSON 與副本演練見 `reports/phase4c/`。
+Pack 顏色不再自動確認，加入 CONFIRMED／CANDIDATE／UNKNOWN 與獨立人工 Pack 確認；缺少受控 Hover／點選對照，仍需補拍。本階段未新增即時遊玩端到端驗證。完整修改、操作與限制原記錄於 Phase 4C（歷史 OCR 文件已移除），逐圖 JSON 與副本演練見 `reports/phase4c/`。
 
 # Phase 4B 即時監控驗證（0.7.0，歷史報告）
 

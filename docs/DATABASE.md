@@ -1,6 +1,6 @@
 # SQLite Schema 12 資料模型
 
-應用版本 `0.15.2`，SQLite `PRAGMA user_version = 12`（`SCHEMA_VERSION = 12`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。檔案型可寫連線啟用 `PRAGMA journal_mode = WAL` 與 `PRAGMA busy_timeout = 10000`；唯讀連線透過 `open_readonly_connection` 開啟 `mode=ro`、`PRAGMA busy_timeout = 10000` 與 `PRAGMA query_only = ON`。
+應用版本 `1.1.3`，SQLite `PRAGMA user_version = 12`（`SCHEMA_VERSION = 12`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。檔案型可寫連線啟用 `PRAGMA journal_mode = WAL` 與 `PRAGMA busy_timeout = 10000`；唯讀連線透過 `open_readonly_connection` 開啟 `mode=ro`、`PRAGMA busy_timeout = 10000` 與 `PRAGMA query_only = ON`。
 
 Schema 12 包含 13 張資料表、1 個 view（`difficulty_bests`）、8 個明確索引與 8 個觸發器。執行下列命令可重新從 `LibraryDatabase` 列出目前 schema 物件：
 
@@ -138,11 +138,14 @@ erDiagram
 - 正式制度（`scoring_version` 為 `iidx-v1`、`iidx-v2-independent-max` 或 `custom-judged-v1`）一旦存在已驗證紀錄，該譜面不再使用無 `review_id` 的早期舊資料回退。
 - 最佳成績與燈號跨暱稱與帳號共用。每筆 `play_sessions` 仍保留原始 `player_name` 與 `account_label`。
 
-## 計分制度與遊戲資料夾同步
+## 計分制度、遊戲資料夾同步與舊版 OCR 資料保留
 
-- 遊戲資料夾模式由 `dance_results/game_sync.py` 讀取 `song_table.csv`、`external_song_cache.json` 與所選角色的 `results.jsonl`。每行成績以 SHA-256 去重，使用 `confirmation_method = 'verified_auto'` 寫入 `play_sessions` 與 `play_records`，經過完整的 Schema 12 觸發器與不可變保護。
-- `custom-judged-v1` 在正常完成時以 `judged_total = perfect + cool + bad + miss` 計算自訂 `max_score = 2 * judged_total`，並以 `ex_score = 2 * perfect + cool` 計分。`FAILED` 不以部分判定推算完整 MAX。
-- 同一批次有新成績匯入前會建立並驗證 `data/backups/library.pre-game-sync.*.sqlite3` 備份。正式提交前會建立 `pre-submit` 備份。備份檔案使用 `PRAGMA journal_mode = DELETE` 保持單檔快照，兩類備份皆自動保留最新 10 份。
+- `dance_results/game_sync.py` 是目前唯一的成績寫入來源，負責讀取 `song_table.csv`、`external_song_cache.json` 與所選角色的 `results.jsonl`。
+- Schema 12 刻意保留舊版 OCR 時期的欄位（`screenshot_path`、`screenshot_sha256`、`review_id`、`review_revision`、`confirmation_method`、`submission_hash`、`confirmed_at`）以及既有允許值（`confirmation_method` 的 `'manual_review'`、`'manual_note_exception'` 與 `scoring_version = 'custom-judged-v1'`），不做破壞性資料庫遷移，確保既有歷史 OCR 成績繼續通過正式成績觸發器並正確計入 `difficulty_bests` view。
+- `game_sync.py` 寫入每行成績時，會以該行的 SHA-256 寫入合成欄位值（`review_id = 'game-log:<sha256>'`、`screenshot_path = '<results.jsonl>#<offset>'`、`screenshot_sha256 = <sha256>`、`confirmation_method = 'verified_auto'`），既作為逐行去重的冪等鍵，也滿足同一套正式成績與不可變觸發器約束。
+- `custom-judged-v1`（舊版 OCR 紀錄使用）在正常完成時以 `judged_total = perfect + cool + bad + miss` 計算自訂 `max_score = 2 * judged_total`，並以 `ex_score = 2 * perfect + cool` 計分。`FAILED` 不以部分判定推算完整 MAX。遊戲同步新寫入的成績一律依 `chartJudged` 以 `iidx-v2-independent-max` 計分。
+- 同一批次有新成績匯入前會建立並驗證 `data/backups/library.pre-game-sync.*.sqlite3` 備份（使用 `PRAGMA journal_mode = DELETE` 保持單檔快照，自動保留最新 10 份；資料庫備份資料夾內若有舊版 OCR 時期留下的 `pre-submit` 備份不受影響）。
+- 舊版 OCR 成績的截圖若仍存放在 `data\monitor\sessions` 且通過 SHA-256 驗證，歷史成績詳情頁仍可透過 `/api/history/image` 檢視；由 `game_sync.py` 寫入的 `game-log:` 紀錄沒有截圖。
 
 ## WAL 模式與手動還原備份
 
