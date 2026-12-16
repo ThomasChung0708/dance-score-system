@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MAGIC = 0x53444F43
-SUPPORTED_VERSIONS = (35,)
+SUPPORTED_VERSIONS = (35, 36)
 MAX_CACHE_BYTES = 256 * 1024 * 1024
 
 FORMAT_NAMES = {
