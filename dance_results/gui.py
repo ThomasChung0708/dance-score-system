@@ -351,6 +351,7 @@ def main(argv=None):
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--monitor-directory', type=Path, help='舊版結算截圖目錄；預設 data/monitor')
     args = parser.parse_args(argv)
+    print('正在開啟歌曲資料庫，請稍候...', flush=True)
     try:
         server = create_server(args.database, args.port, args.monitor_directory)
     except (OSError, ValueError, sqlite3.Error) as error:
