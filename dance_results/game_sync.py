@@ -168,14 +168,21 @@ def _upsert_game_difficulty(db, song_id, label, level, notes, *, keep_manual=Tru
     return True
 
 
-def sync_official(db, csv_path: Path) -> dict:
-    """Follow song_table.csv as it is now: add new K songs, update changed ones in place."""
-    stats = {'official_added': 0, 'official_updated': 0, 'official_difficulties_changed': 0}
+def _read_official_catalog(csv_path: Path):
     if not csv_path.is_file():
-        return stats
+        return None
     if csv_path.stat().st_size > MAX_CSV_BYTES:
         raise ValueError('song_table.csv 超過 4 MiB。')
-    catalog = read_catalog(csv_path.read_bytes(), str(csv_path))
+    return read_catalog(csv_path.read_bytes(), str(csv_path))
+
+
+def sync_official(db, csv_path: Path, *, catalog=None) -> dict:
+    """Follow song_table.csv as it is now: add new K songs, update changed ones in place."""
+    stats = {'official_added': 0, 'official_updated': 0, 'official_difficulties_changed': 0}
+    if catalog is None:
+        catalog = _read_official_catalog(csv_path)
+    if catalog is None:
+        return stats
     root_id = _ensure_root(db, CATALOG_ROOT, 'official_catalog')
     existing = {
         row['gn']: row
@@ -648,6 +655,22 @@ def _stamp(path: Path):
         return None
 
 
+def _catalog_stamps(folder: GameFolder) -> dict[str, list[int] | None]:
+    return {
+        'song_table': _stamp(folder.song_table),
+        'song_cache': _stamp(folder.song_cache),
+    }
+
+
+def _catalog_failure_key(folder: GameFolder, stamps: dict[str, list[int] | None]) -> tuple:
+    return (
+        str(folder.game_dir),
+        tuple(stamps['song_table']) if stamps['song_table'] is not None else None,
+        tuple(stamps['song_cache']) if stamps['song_cache'] is not None else None,
+        CATALOG_SYNC_VERSION,
+    )
+
+
 class GameSync:
     """Background follower of one game folder. Thread-safe status for the GUI."""
 
@@ -668,6 +691,7 @@ class GameSync:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
+        self._failed_catalog: tuple[tuple, str] | None = None
         self._status = {
             'state': 'idle', 'last_sync_at': None, 'last_error': None, 'imported_total': 0,
             'last_imported': [], 'pending': [], 'rejected': self._load_persisted_rejected(),
@@ -722,6 +746,8 @@ class GameSync:
                 picked = default_character(characters)
                 chosen = picked.key if picked else ''
             _write_json(self.settings_path, {'game_dir': str(folder.game_dir), 'character': chosen})
+        if current_dir != str(folder.game_dir):
+            self._clear_catalog_failure()
         self._set(characters=self._character_list(characters, chosen))
         if wake:
             self.trigger()
@@ -786,7 +812,7 @@ class GameSync:
     def sync_now(self) -> dict:
         """Run one pass right away (waiting for a background pass in progress) and report it."""
         try:
-            return self.run_once()
+            return self.run_once(retry_catalog=True)
         except Exception as error:  # shown to the user, like the background loop does
             self._set(state='error', last_error=str(error))
             return self.status()
@@ -804,6 +830,20 @@ class GameSync:
     def _set(self, **changes) -> None:
         with self._lock:
             self._status.update(changes)
+
+    def _clear_catalog_failure(self) -> None:
+        with self._lock:
+            self._failed_catalog = None
+
+    def _cached_catalog_error(self, key: tuple) -> str | None:
+        with self._lock:
+            if self._failed_catalog is not None and self._failed_catalog[0] == key:
+                return self._failed_catalog[1]
+        return None
+
+    def _remember_catalog_failure(self, key: tuple, message: str) -> None:
+        with self._lock:
+            self._failed_catalog = (key, message)
 
     def status(self) -> dict:
         with self._lock:
@@ -834,8 +874,10 @@ class GameSync:
         finally:
             self.write_lock.release()
 
-    def run_once(self) -> dict:
+    def run_once(self, *, retry_catalog: bool = False) -> dict:
         with self._run_lock:
+            if retry_catalog:
+                self._clear_catalog_failure()
             game_dir = self.game_dir()
             if not game_dir:
                 return self.status()
@@ -844,7 +886,14 @@ class GameSync:
             except GameFolderError as error:
                 self._set(state='error', last_error=str(error))
                 return self.status()
-            state = _read_json(self.state_path, {})
+            state_exists = self.state_path.is_file()
+            raw_state = _read_json(self.state_path, None) if state_exists else None
+            before_state = (
+                json.dumps(raw_state, ensure_ascii=False, sort_keys=True)
+                if isinstance(raw_state, dict)
+                else None
+            )
+            state = raw_state
             if not isinstance(state, dict) or state.get('game_dir') != str(folder.game_dir):
                 state = {'game_dir': str(folder.game_dir), 'files': {}, 'catalog': {}, 'pending': {}, 'rejected': []}
             state.setdefault('files', {})
@@ -852,15 +901,35 @@ class GameSync:
             state.setdefault('pending', {})
             state['rejected'] = _normalize_rejected(state.get('rejected'))
             self._set(state='syncing', last_error=None)
+            stamps = _catalog_stamps(folder)
+            failure_key = _catalog_failure_key(folder, stamps)
+            catalog_up_to_date = (
+                stamps == state['catalog'].get('stamps')
+                and bool(state['catalog'].get('stats'))
+                and state['catalog'].get('version') == CATALOG_SYNC_VERSION
+            )
             catalog_error = None
-            try:
-                catalog_stats = self._sync_catalog(folder, state)
-            except (OSError, ValueError, sqlite3.DatabaseError) as error:
+            if catalog_up_to_date:
+                self._clear_catalog_failure()
                 catalog_stats = None
-                catalog_error = '歌單同步失敗：' + str(error)
+            else:
+                cached_error = self._cached_catalog_error(failure_key)
+                if cached_error is not None:
+                    catalog_stats = None
+                    catalog_error = cached_error
+                else:
+                    try:
+                        catalog_stats = self._sync_catalog(folder, state, stamps=stamps)
+                        self._clear_catalog_failure()
+                    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+                        catalog_stats = None
+                        catalog_error = '歌單同步失敗：' + str(error)
+                        self._remember_catalog_failure(failure_key, catalog_error)
             imported, rejected = self._sync_results(folder, state)
             state['rejected'] = _merge_rejected(state.get('rejected'), rejected)
-            _write_json(self.state_path, state)
+            after_state = json.dumps(state, ensure_ascii=False, sort_keys=True)
+            if not state_exists or after_state != before_state:
+                _write_json(self.state_path, state)
             characters = self._character_list(folder.characters(), self.character())
             with self._lock:
                 self._status['imported_total'] += len(imported)
@@ -880,21 +949,30 @@ class GameSync:
                 self._status.update(state='watching', last_sync_at=utc_now(), last_error=catalog_error)
             return self.status()
 
-    def _sync_catalog(self, folder: GameFolder, state: dict) -> dict | None:
-        stamps = {'song_table': _stamp(folder.song_table), 'song_cache': _stamp(folder.song_cache)}
+    def _sync_catalog(self, folder: GameFolder, state: dict, *, stamps: dict | None = None) -> dict | None:
+        if stamps is None:
+            stamps = _catalog_stamps(folder)
         if (stamps == state['catalog'].get('stamps') and state['catalog'].get('stats')
                 and state['catalog'].get('version') == CATALOG_SYNC_VERSION):
             return None
-        stats = {}
-        with self._write() as db:
-            stats.update(sync_official(db, folder.song_table))
-            if folder.song_cache.is_file():
-                cache = song_cache.read(folder.song_cache)
-                stats.update(sync_external(db, cache))
-                stats['cache_version'] = cache.version
-                stats['cache_roots'] = cache.roots
-            else:
-                stats['cache_missing'] = str(folder.song_cache)
+        cache = song_cache.read(folder.song_cache) if folder.song_cache.is_file() else None
+        official_catalog = _read_official_catalog(folder.song_table)
+        stats: dict[str, object] = {
+            'official_added': 0,
+            'official_updated': 0,
+            'official_difficulties_changed': 0,
+        }
+        if official_catalog is not None or cache is not None:
+            with self._write() as db:
+                if official_catalog is not None:
+                    stats.update(sync_official(db, folder.song_table, catalog=official_catalog))
+                if cache is not None:
+                    stats.update(sync_external(db, cache))
+        if cache is not None:
+            stats['cache_version'] = cache.version
+            stats['cache_roots'] = cache.roots
+        else:
+            stats['cache_missing'] = str(folder.song_cache)
         stats['synced_at'] = utc_now()
         state['catalog'] = {'stamps': stamps, 'stats': stats, 'version': CATALOG_SYNC_VERSION}
         return stats

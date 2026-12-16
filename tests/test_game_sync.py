@@ -52,7 +52,7 @@ def _path(value: str, relative: bool = True) -> bytes:
 
 
 def cache_bytes(roots, folders, version=35) -> bytes:
-    """Same layout as ExternalScanCache.Write in the game (v35)."""
+    """Same layout as ExternalScanCache.Write in the game (v35/v36)."""
     out = bytearray(struct.pack('<Ii', 0x53444F43, version))
     out += _s('parse') + _s('diff') + struct.pack('<i', len(roots))
     for root in roots:
@@ -138,8 +138,10 @@ class GameFixture:
     def write_csv(self, rows):
         (self.game / 'dance_Data' / 'StreamingAssets' / 'song_table.csv').write_bytes(csv_bytes(rows))
 
-    def write_cache(self, folders):
-        (self.data / 'CACHE' / 'external_song_cache.json').write_bytes(cache_bytes([str(self.songs_root)], folders))
+    def write_cache(self, folders, version=35):
+        (self.data / 'CACHE' / 'external_song_cache.json').write_bytes(
+            cache_bytes([str(self.songs_root)], folders, version=version)
+        )
 
     def append(self, *lines, newline=True):
         with open(self.character / 'results.jsonl', 'ab') as handle:
@@ -172,36 +174,39 @@ def external_line(fixture, **changes):
 
 class SongCacheTests(unittest.TestCase):
     def test_reads_every_song_with_its_folder_and_charts(self):
-        cache = song_cache.parse(cache_bytes(['C:\\Songs'], [
-            (0, '\\Pack\\Song', 'Pack', [
-                {'key': '', 'title': '歌', 'artist': '人', 'pack_id': 'sha256:1', 'charts': [(0, 3, 100), (2, 11, 480)]},
-            ]),
-            (0, '\\Pack\\Bundle', 'Pack', [
-                {'key': 'x.gn', 'title': 'X', 'artist': '', 'pack_id': 'sha256:x', 'format': 3, 'charts': [(1, 5, 200)]},
-                {'key': 'y.gn', 'title': 'Y', 'artist': '', 'pack_id': 'sha256:y', 'format': 3, 'charts': []},
-            ]),
-        ]))
-        self.assertEqual(35, cache.version)
-        self.assertEqual(['C:\\Songs'], cache.roots)
-        self.assertEqual(3, len(cache.songs))
-        first = cache.songs[0]
-        self.assertEqual('C:\\Songs\\Pack\\Song', first.folder)
-        self.assertEqual('Pack\\Song', first.relative_folder)
-        self.assertEqual(('歌', '人', 'sha256:1', 'Pack'), (first.title, first.artist, first.pack_id, first.group))
-        self.assertEqual([(0, 3, 100), (2, 11, 480)], [(c.slot, c.level, c.notes) for c in first.charts])
-        self.assertEqual('C:\\Songs\\Pack\\Song\\song.sm', first.charts[0].file)
-        self.assertEqual(['x.gn', 'y.gn'], [s.song_key for s in cache.songs[1:]])
+        for version in (35, 36):
+            with self.subTest(version=version):
+                cache = song_cache.parse(cache_bytes(['C:\\Songs'], [
+                    (0, '\\Pack\\Song', 'Pack', [
+                        {'key': '', 'title': '歌', 'artist': '人', 'pack_id': 'sha256:1', 'charts': [(0, 3, 100), (2, 11, 480)]},
+                    ]),
+                    (0, '\\Pack\\Bundle', 'Pack', [
+                        {'key': 'x.gn', 'title': 'X', 'artist': '', 'pack_id': 'sha256:x', 'format': 3, 'charts': [(1, 5, 200)]},
+                        {'key': 'y.gn', 'title': 'Y', 'artist': '', 'pack_id': 'sha256:y', 'format': 3, 'charts': []},
+                    ]),
+                ], version=version))
+                self.assertEqual(version, cache.version)
+                self.assertEqual(['C:\\Songs'], cache.roots)
+                self.assertEqual(3, len(cache.songs))
+                first = cache.songs[0]
+                self.assertEqual('C:\\Songs\\Pack\\Song', first.folder)
+                self.assertEqual('Pack\\Song', first.relative_folder)
+                self.assertEqual(('歌', '人', 'sha256:1', 'Pack'), (first.title, first.artist, first.pack_id, first.group))
+                self.assertEqual([(0, 3, 100), (2, 11, 480)], [(c.slot, c.level, c.notes) for c in first.charts])
+                self.assertEqual('C:\\Songs\\Pack\\Song\\song.sm', first.charts[0].file)
+                self.assertEqual(['x.gn', 'y.gn'], [s.song_key for s in cache.songs[1:]])
 
     def test_refuses_an_unknown_version_instead_of_guessing(self):
-        with self.assertRaisesRegex(song_cache.CacheFormatError, '版本 36'):
-            song_cache.parse(cache_bytes(['C:\\Songs'], [], version=36))
+        with self.assertRaisesRegex(song_cache.CacheFormatError, '版本 37'):
+            song_cache.parse(cache_bytes(['C:\\Songs'], [], version=37))
 
     def test_refuses_other_files_and_truncated_or_padded_data(self):
-        good = cache_bytes(['C:\\Songs'], [(0, '\\P\\S', 'P', [
-            {'key': '', 'title': 'A', 'artist': '', 'pack_id': '', 'charts': [(0, 1, 10)]}])])
-        for broken in (b'{"songs":[]}', good[:-3], good + b'\x00'):
-            with self.subTest(size=len(broken)), self.assertRaises(song_cache.CacheFormatError):
-                song_cache.parse(broken)
+        for version in (35, 36):
+            good = cache_bytes(['C:\\Songs'], [(0, '\\P\\S', 'P', [
+                {'key': '', 'title': 'A', 'artist': '', 'pack_id': '', 'charts': [(0, 1, 10)]}])], version=version)
+            for broken in (b'{"songs":[]}', good[:-3], good + b'\x00'):
+                with self.subTest(version=version, size=len(broken)), self.assertRaises(song_cache.CacheFormatError):
+                    song_cache.parse(broken)
 
 
 # ---------------------------------------------------------------- game folder
@@ -710,6 +715,183 @@ class GameSyncTests(unittest.TestCase):
         self.assertEqual([], status['rejected'])
         saved = json.loads(self.fixture.sync.state_path.read_text(encoding='utf-8'))
         self.assertEqual([], saved['rejected'])
+
+    def test_unsupported_cache_version_fails_fast_backs_off_and_stops_rewriting_state(self):
+        from dance_results import game_sync
+
+        self.fixture.write_cache([], version=37)
+        sync_official_calls = 0
+        db_write_calls = 0
+        cache_read_calls = 0
+        state_write_calls = 0
+        real_sync_official = game_sync.sync_official
+        real_db_write = self.fixture.sync._write
+        real_cache_read = song_cache.read
+        real_write_json = game_sync._write_json
+
+        def counted_sync_official(*args, **kwargs):
+            nonlocal sync_official_calls
+            sync_official_calls += 1
+            return real_sync_official(*args, **kwargs)
+
+        def counted_db_write():
+            nonlocal db_write_calls
+            db_write_calls += 1
+            return real_db_write()
+
+        def counted_cache_read(path):
+            nonlocal cache_read_calls
+            cache_read_calls += 1
+            return real_cache_read(path)
+
+        def counted_write_json(path, data):
+            nonlocal state_write_calls
+            if Path(path) == self.fixture.sync.state_path:
+                state_write_calls += 1
+            return real_write_json(path, data)
+
+        with (
+            patch.object(game_sync, 'sync_official', side_effect=counted_sync_official),
+            patch.object(self.fixture.sync, '_write', side_effect=counted_db_write),
+            patch.object(song_cache, 'read', side_effect=counted_cache_read),
+            patch.object(game_sync, '_write_json', side_effect=counted_write_json),
+        ):
+            first = self.fixture.sync.run_once()
+            second = self.fixture.sync.run_once()
+            third = self.fixture.sync.run_once()
+
+        self.assertEqual('watching', first['state'])
+        self.assertIn('版本 37', first['last_error'] or '')
+        self.assertEqual(first['last_error'], second['last_error'])
+        self.assertEqual(first['last_error'], third['last_error'])
+        self.assertEqual(0, sync_official_calls)
+        self.assertEqual(0, db_write_calls)
+        self.assertEqual(1, cache_read_calls)
+        self.assertLessEqual(state_write_calls, 1)
+
+    def test_sync_now_clears_cached_catalog_failure_and_retries(self):
+        self.fixture.write_cache([], version=37)
+        cache_read_calls = 0
+        db_write_calls = 0
+        real_cache_read = song_cache.read
+        real_db_write = self.fixture.sync._write
+
+        def counted_cache_read(path):
+            nonlocal cache_read_calls
+            cache_read_calls += 1
+            return real_cache_read(path)
+
+        def counted_db_write():
+            nonlocal db_write_calls
+            db_write_calls += 1
+            return real_db_write()
+
+        with (
+            patch.object(song_cache, 'read', side_effect=counted_cache_read),
+            patch.object(self.fixture.sync, '_write', side_effect=counted_db_write),
+        ):
+            first = self.fixture.sync.run_once()
+            self.fixture.sync.run_once()
+            manual = self.fixture.sync.sync_now()
+            after_manual = self.fixture.sync.run_once()
+
+        self.assertIn('版本 37', first['last_error'] or '')
+        self.assertEqual(first['last_error'], manual['last_error'])
+        self.assertEqual(first['last_error'], after_manual['last_error'])
+        self.assertEqual(2, cache_read_calls)
+        self.assertEqual(0, db_write_calls)
+
+    def test_updating_cache_to_v36_recovers_and_idle_ticks_skip_writes(self):
+        from dance_results import game_sync
+
+        self.fixture.write_cache([], version=37)
+        failed = self.fixture.sync.run_once()
+        self.assertIn('版本 37', failed['last_error'] or '')
+
+        cache_path = self.fixture.data / 'CACHE' / 'external_song_cache.json'
+        self.fixture.write_cache([
+            (0, '\\Pack\\SongV36', 'Pack', [
+                {'key': '', 'title': 'V36外部曲', 'artist': '作者36', 'pack_id': 'sha256:v36', 'charts': [(2, 15, 720)]},
+            ]),
+        ], version=36)
+        stat = cache_path.stat()
+        os.utime(cache_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+        recovered = self.fixture.sync.run_once()
+        self.assertIsNone(recovered['last_error'])
+        self.assertEqual(36, recovered['catalog']['cache_version'])
+        self.assertTrue(recovered['last_run']['catalog_changed'])
+        with self.fixture.db() as db:
+            row = db.execute(
+                "SELECT s.latest_title, d.game_level, d.total_notes "
+                "FROM songs s JOIN game_difficulties d USING(song_id) "
+                "WHERE s.latest_title='V36外部曲' AND d.difficulty='HARD'"
+            ).fetchone()
+        self.assertEqual(('V36外部曲', 15, 720), tuple(row))
+
+        state_write_calls = 0
+        db_write_calls = 0
+        real_write_json = game_sync._write_json
+        real_db_write = self.fixture.sync._write
+
+        def counted_write_json(path, data):
+            nonlocal state_write_calls
+            if Path(path) == self.fixture.sync.state_path:
+                state_write_calls += 1
+            return real_write_json(path, data)
+
+        def counted_db_write():
+            nonlocal db_write_calls
+            db_write_calls += 1
+            return real_db_write()
+
+        with (
+            patch.object(game_sync, '_write_json', side_effect=counted_write_json),
+            patch.object(self.fixture.sync, '_write', side_effect=counted_db_write),
+        ):
+            idle_one = self.fixture.sync.run_once()
+            idle_two = self.fixture.sync.run_once()
+
+        self.assertIsNone(idle_one['last_error'])
+        self.assertIsNone(idle_two['last_error'])
+        self.assertFalse(idle_one['last_run']['catalog_changed'])
+        self.assertFalse(idle_two['last_run']['catalog_changed'])
+        self.assertEqual(0, state_write_calls)
+        self.assertEqual(0, db_write_calls)
+
+    def test_malformed_csv_fails_before_db_write_and_configure_clears_failure(self):
+        (self.fixture.game / 'dance_Data' / 'StreamingAssets' / 'song_table.csv').write_text(
+            'broken,header\n1,2\n', encoding='utf-8'
+        )
+        db_write_calls = 0
+        real_db_write = self.fixture.sync._write
+
+        def counted_db_write():
+            nonlocal db_write_calls
+            db_write_calls += 1
+            return real_db_write()
+
+        with patch.object(self.fixture.sync, '_write', side_effect=counted_db_write):
+            failed = self.fixture.sync.run_once()
+        self.assertIsNotNone(failed['last_error'])
+        self.assertEqual(0, db_write_calls)
+
+        other = GameFixture(Path(self.temp.name) / 'other_game')
+        self.fixture.sync.configure(str(other.game), wake=False)
+        self.fixture.sync.configure(str(self.fixture.game), wake=False)
+        csv_read_calls = 0
+        from dance_results import game_sync
+        real_read_catalog = game_sync.read_catalog
+
+        def counted_read_catalog(*args, **kwargs):
+            nonlocal csv_read_calls
+            csv_read_calls += 1
+            return real_read_catalog(*args, **kwargs)
+
+        with patch.object(game_sync, 'read_catalog', side_effect=counted_read_catalog):
+            retried = self.fixture.sync.run_once()
+        self.assertIsNotNone(retried['last_error'])
+        self.assertEqual(1, csv_read_calls)
 
 
 class CharacterChoiceTests(unittest.TestCase):
