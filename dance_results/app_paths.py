@@ -28,6 +28,18 @@ def default_database() -> Path:
     return data_dir() / 'library.sqlite3'
 
 
+def legacy_monitor_directory(
+    database: Path | str,
+    directory: Path | str | None = None,
+) -> Path:
+    if directory is not None:
+        return Path(directory)
+    db = Path(database)
+    if db.resolve() == default_database().resolve():
+        return data_dir() / 'monitor'
+    return db.parent / f'{db.stem}-monitor'
+
+
 def ocr_available() -> bool:
     """The OCR monitor needs optional packages the packaged exe leaves out."""
     import importlib.util

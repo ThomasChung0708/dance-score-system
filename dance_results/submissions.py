@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import unicodedata
 
+from .app_paths import legacy_monitor_directory
 from .library_service import LibraryError, HISTORY_LAMP_FILTERS, folded, integer, validate_lamp_filter
 from .monitor_tracking import fingerprint, utc
 from .ocr_matching import normalize
@@ -37,10 +38,12 @@ def normalize_song_search(value):
 
 
 class SubmissionService:
-    def __init__(self, library, reviews):
-        self.library=library
-        self.reviews=reviews
-        self.auto_allowed=lambda sid:False
+    def __init__(self, library, monitor_directory=None):
+        self.library = library
+        raw = getattr(monitor_directory, 'directory', monitor_directory)
+        self.monitor_directory = legacy_monitor_directory(library.path, raw)
+        self.reviews = monitor_directory if hasattr(monitor_directory, 'directory') else None
+        self.auto_allowed = lambda sid: False
         self._song_search_lock = threading.Lock()
         self._song_search_cache = None
 
@@ -709,15 +712,23 @@ class SubmissionService:
         integer(record_id,'Record ID',1)
         with self.library.open() as library:return self._record(library.connection,record_id)
 
-    def image(self,record_id):
-        record=self.detail(record_id)
+    def image(self, record_id):
+        record = self.detail(record_id)
         if str(record.get('review_id') or '').startswith('game-log:'):
-            raise LibraryError('這筆成績來自遊戲的成績紀錄檔（results.jsonl），沒有結算截圖。',404)
-        path=Path(record['screenshot_path'] or '')
-        allowed=(self.reviews.directory/'sessions').resolve()
-        if not path.is_absolute() or not path.resolve().is_relative_to(allowed) or path.is_symlink() or path.parent.is_symlink():
-            raise LibraryError('結算原圖目前不在已登錄的監控目錄。',404)
-        try:data=path.read_bytes()
-        except OSError:raise LibraryError('原圖目前不存在；歷史成績仍保留。',404)
-        if hashlib.sha256(data).hexdigest()!=record['screenshot_sha256']:raise LibraryError('原圖指紋已變更，保留歷史紀錄。',409)
+            raise LibraryError('這筆成績來自遊戲的成績紀錄檔（results.jsonl），沒有結算截圖。', 404)
+        path = Path(record['screenshot_path'] or '')
+        allowed = (self.monitor_directory / 'sessions').resolve()
+        if (
+            not path.is_absolute()
+            or not path.resolve().is_relative_to(allowed)
+            or path.is_symlink()
+            or path.parent.is_symlink()
+        ):
+            raise LibraryError('結算原圖目前不在已登錄的監控目錄。', 404)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise LibraryError('原圖目前不存在；歷史成績仍保留。', 404)
+        if hashlib.sha256(data).hexdigest() != record['screenshot_sha256']:
+            raise LibraryError('原圖指紋已變更，保留歷史紀錄。', 409)
         return data

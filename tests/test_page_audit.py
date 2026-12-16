@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -27,8 +28,6 @@ EXPECTED_SECURITY_HEADERS = {
 
 HTML_ROUTES = {
     '/': 'text/html; charset=utf-8',
-    '/monitor': 'text/html; charset=utf-8',
-    '/reviews': 'text/html; charset=utf-8',
     '/history': 'text/html; charset=utf-8',
     '/plays': 'text/html; charset=utf-8',
     '/stats': 'text/html; charset=utf-8',
@@ -39,13 +38,8 @@ STATIC_ASSET_ROUTES = {
     '/style.css': 'text/css; charset=utf-8',
     '/lamps.js': 'text/javascript; charset=utf-8',
     '/lamps.css': 'text/css; charset=utf-8',
-    '/reviews.js': 'text/javascript; charset=utf-8',
-    '/reviews.css': 'text/css; charset=utf-8',
     '/history.js': 'text/javascript; charset=utf-8',
     '/history.css': 'text/css; charset=utf-8',
-    '/monitor.js': 'text/javascript; charset=utf-8',
-    '/source-choice.js': 'text/javascript; charset=utf-8',
-    '/player-settings.js': 'text/javascript; charset=utf-8',
     '/game-sync.js': 'text/javascript; charset=utf-8',
     '/plays.js': 'text/javascript; charset=utf-8',
     '/stats.js': 'text/javascript; charset=utf-8',
@@ -127,8 +121,8 @@ class PageAuditTests(unittest.TestCase):
         thread.start()
         try:
             routes = {**HTML_ROUTES, **STATIC_ASSET_ROUTES}
-            self.assertEqual(len(HTML_ROUTES), 6)
-            self.assertEqual(len(STATIC_ASSET_ROUTES), 15)
+            self.assertEqual(len(HTML_ROUTES), 4)
+            self.assertEqual(len(STATIC_ASSET_ROUTES), 10)
             for route, content_type in routes.items():
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'
@@ -143,28 +137,33 @@ class PageAuditTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
-    def test_ocr_routes_served_but_unlinked_from_library_and_history(self):
+    def test_removed_ocr_routes_return_404_and_are_unlinked_from_public_pages(self):
         server = create_server(
-            self.path, monitor_directory=self.base/'monitor', game_sync=False,
+            self.path, monitor_directory=self.base / 'monitor', game_sync=False,
         )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             public_routes = ('/', '/history', '/plays', '/stats')
-            hidden_routes = {'/monitor', '/reviews'}
-            for route in (*public_routes, *sorted(hidden_routes)):
+            removed_routes = {'/monitor', '/reviews'}
+            for route in public_routes:
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'
                 ) as response:
                     self.assertEqual(response.status, 200)
                     markup = response.read().decode('utf-8')
-                    if route in public_routes:
-                        links = PageLinks()
-                        links.feed(markup)
-                        self.assertFalse(links.paths & hidden_routes)
-                        self.assertTrue(set(public_routes).issubset(links.paths))
+                    links = PageLinks()
+                    links.feed(markup)
+                    self.assertFalse(links.paths & removed_routes)
+                    self.assertTrue(set(public_routes).issubset(links.paths))
                     if route == '/history':
                         self.assertNotIn('/game-sync.js', markup)
+            for route in sorted(removed_routes):
+                with self.subTest(removed_route=route):
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(f'http://127.0.0.1:{server.server_port}{route}')
+                    self.assertEqual(caught.exception.code, 404)
+                    caught.exception.close()
         finally:
             server.shutdown()
             server.server_close()
