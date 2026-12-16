@@ -72,7 +72,7 @@ Phase 2.5 最後修正：補上 connect Pack；舊 39 Pack／1859 Song／2930 So
 
 ## Phase 4 補充：同名歌曲與安全匹配
 
-規格詳見 [Phase 4 歌曲與遊戲難度匹配](PHASE4_MATCHING_SPEC.md)。本次只檢查模型及記錄需求，不開發 OCR、不執行正式庫 migration。
+規格詳見 Phase 4 歌曲與遊戲難度匹配（歷史 OCR 規格文件已移除）。本次只檢查模型及記錄需求，不開發 OCR、不執行正式庫 migration。
 
 - Otaku's Dream 9th Anime Mix 的兩首 JOINT 已有獨立 Song ID 990、1004。不同 SongFolder 永遠保持獨立，Artist 的日文／羅馬字、Title 或 BPM 相同都不能作合併依據。
 - 自動綁定必須同時確認 Pack、歌曲名稱、本人 E／N／H、該難度遊戲 LV、完整音符數、完整遊戲時間，且只剩唯一 Song／GameDifficulty。任何缺值、衝突或多個候選一律 pending，禁止第一筆、排序或 Artist 相似度決定身份。
@@ -97,11 +97,11 @@ Phase 4 的 JOINT、六條件唯一匹配、時間及人工確認規格繼續有
 
 多人結算定位設定暱稱（預設 TC），他人 GAME OVER 與 HOST LV 不挪作本人資料；遊戲中不判最終完成／失敗。官方匯入保持獨立。模型／套件安裝於獨立可選環境，原有 GUI／掃描不依賴 OCR。
 
-驗收依人工逐圖標註計算完全相同比率，JSON 與可讀報告列出各圖結果、候選、缺值與失敗原因；不以模型信心值冒充準確率。完整操作、實測數字與 EASY／NORMAL、多語主歌名、其他皮膚等測試缺口見 [Phase 4A](PHASE4A_OCR.md)。
+驗收依人工逐圖標註計算完全相同比率，JSON 與可讀報告列出各圖結果、候選、缺值與失敗原因；不以模型信心值冒充準確率。完整操作、實測數字與 EASY／NORMAL、多語主歌名、其他皮膚等測試缺口原記錄於 Phase 4A（歷史 OCR 文件已移除）。
 
 ## Phase 4C：結算 OCR 與人工確認（0.8.1）
 
-多人無 Pack 時必須保留結算並搜尋全 Custom 庫，包含 connect、其他 Pack 及新 Pack；不能以 Pack 名稱或歌曲數量推定取得方式。Pending Review 重用背景掃描更新整個 SONG，保留 ID／歷史／草稿，缺失或變動來源所屬整個 SongFolder 延後，不自動綁定候選。來源分頁不截斷第 100 首後的歌曲。人工 Song ID／本人列／遊戲時間與確認依據另存 sidecar，原始 OCR 不覆寫。完整規則及測試見 [多人補充](PHASE4C_MULTIPLAYER.md)。
+多人無 Pack 時必須保留結算並搜尋全 Custom 庫，包含 connect、其他 Pack 及新 Pack；不能以 Pack 名稱或歌曲數量推定取得方式。Pending Review 重用背景掃描更新整個 SONG，保留 ID／歷史／草稿，缺失或變動來源所屬整個 SongFolder 延後，不自動綁定候選。來源分頁不截斷第 100 首後的歌曲。人工 Song ID／本人列／遊戲時間與確認依據另存 sidecar，原始 OCR 不覆寫。完整規則及測試原記錄於 Phase 4C 多人補充（歷史 OCR 文件已移除）。
 
 沿用監控 OCR／Session 與 GUI。本人結算資料列必須依設定暱稱定位，不以排名；多人 footer LV 保留 HOST scope。數字缺值保留 NULL，不補成 0；正常完成與驗證總數比較，GAME OVER 部分判定不能當完整音符。原圖、原 OCR／信心、修改歷程與錯誤原因保留。
 
@@ -109,7 +109,7 @@ Phase 4 的 JOINT、六條件唯一匹配、時間及人工確認規格繼續有
 
 遊玩旁觀提示獨立分類 SPECTATING，不建立本人 Session；旁觀結算若沒有設定的本人暱稱，判定與分數維持 NULL，不套用排名第一名或其他玩家。
 
-Pack 顏色僅 CANDIDATE；人工或後續經驗證方法才可 CONFIRMED。重新開清單／可能切換時撤銷舊 Pack，清單關閉後可獨立人工確認，不能由歌名猜來源。受控未選取／Hover／已選取／關閉對照尚缺，所需樣本與 Phase 5 寫入整合建議見 [Phase 4C](PHASE4C_RESULTS.md)。
+Pack 顏色僅 CANDIDATE；人工或後續經驗證方法才可 CONFIRMED。重新開清單／可能切換時撤銷舊 Pack，清單關閉後可獨立人工確認，不能由歌名猜來源。受控未選取／Hover／已選取／關閉對照尚缺，所需樣本與 Phase 5 寫入整合建議原記錄於 Phase 4C（歷史 OCR 文件已移除）。
 
 ## Phase 4B：即時監控（0.7.0）
 
@@ -119,11 +119,11 @@ Pack 顏色僅 CANDIDATE；人工或後續經驗證方法才可 CONFIRMED。重�
 
 人工匹配另存完整六項證據、來源身份及確認截圖；不改正式 SQLite，不覆蓋其他人工對應。官方只查既有 K 來源，不與 Custom／connect 合併。缺資料庫遊戲值與時間時不能宣稱自動匹配成功。
 
-實測種類必須分開：自動化／原圖回放、真實測試視窗、使用者真實遊玩。正常遊玩與一次性結算已實測；自動 Pack 反白、多人的真實端到端等未完成的驗證如實列入限制。完整資料在 [Phase 4B](PHASE4B_MONITOR.md)。
+實測種類必須分開：自動化／原圖回放、真實測試視窗、使用者真實遊玩。正常遊玩與一次性結算已實測；自動 Pack 反白、多人的真實端到端等未完成的驗證如實列入限制。完整資料原記錄於 Phase 4B（歷史 OCR 文件已移除）。
 
 
 ## Phase 5A：明確正式提交（0.9.0）
 
 先保存人工確認，再核對正式摘要與明確勾選後才寫入 PlayRecord。正式必要資料含穩定 Song／E-N-H／歌曲 LV、可靠 Session／原圖、本人模式／資料列、有效判定與完成狀態；NULL 不補0。正常完成須完整音符已驗證且合計一致；FAILED 可保存未知 MAX 的部分成績，但不提升正常完成最高 EX。EX／MAX／差值整數計算、百分比顯示兩位；ACP／AC／CLEAR／FAILED 核心與預覽共用。最高分與最佳燈號分別查詢。
 
-Schema6 追加當次數值與確認證據欄位、Review 唯一限制及正式資料約束，保留既有 ID；新提交前備份，PlaySession／必要 GameDifficulty／Record 同一交易，失敗回滾。相同 Session／Review 重送返回既有紀錄，不依歌曲／分數／截圖雜湊合併不同 Session。正式紀錄不可被草稿覆寫。基本歷史可查詢、查看原圖與原始／修正後證據。未自動提交既有 Pending Review，未製作完整動畫或儀表板。見 [Phase5A](PHASE5A_SUBMISSIONS.md)。
+Schema6 追加當次數值與確認證據欄位、Review 唯一限制及正式資料約束，保留既有 ID；新提交前備份，PlaySession／必要 GameDifficulty／Record 同一交易，失敗回滾。相同 Session／Review 重送返回既有紀錄，不依歌曲／分數／截圖雜湊合併不同 Session。正式紀錄不可被草稿覆寫。基本歷史可查詢、查看原圖與原始／修正後證據。未自動提交既有 Pending Review，未製作完整動畫或儀表板。原記錄於 Phase 5A（歷史 OCR 文件已移除）。

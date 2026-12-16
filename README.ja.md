@@ -2,9 +2,9 @@
 
 # 熱舞 Online 個人成績表と成長の記録
 
-バージョン `0.15.2`、データベースは SQLite Schema 12（13 テーブル、`difficulty_bests` ビュー、8 インデックス、8 トリガー、WAL モード有効）です。
+バージョン `1.1.3`、データベースは SQLite Schema 12（13 テーブル、`difficulty_bests` ビュー、8 インデックス、8 トリガー、WAL モード有効）です。
 
-初めてセットアップする場合は、[ユーザーガイド](docs/USER_GUIDE.md)または[友人向けインストール・使用手順](docs/FRIEND_SETUP.md)をご覧ください。
+本ツールはゲームフォルダー同期を唯一の成績取得元とします。初めてセットアップする場合は、[ユーザーガイド](docs/USER_GUIDE.md)をご覧ください。
 
 ## DanceScore.exe を使う（推奨、Python 不要）
 
@@ -18,16 +18,16 @@
 
 - `dance_Data\StreamingAssets\song_table.csv`（公式 K モード曲一覧）、`<DATA>\CACHE\external_song_cache.json`（外部曲とパックのキャッシュ）、`<DATA>\PROFILE\...\<キャラクター>\results.jsonl`（各プレイのリザルト）を読み取ります。形式の詳細は[ゲームフォルダーモード](docs/GAME_RESULTS.md)を参照してください。
 - データベースは `DanceScore.exe` の隣にある `data\library.sqlite3` に保存されます。`data` フォルダーは自分でバックアップし、他の人と共有しないでください。バージョン更新時は `DanceScore.exe` だけを差し替え、`data` は残します。
-- メイン画面は 3 ページです。曲ライブラリ（`/`）、履歴（`/history`）、プレイ回数（`/plays`）を用意しています。新しい成績が保存されると、各ページがスコア、ランプ、成長履歴を自動更新し、通知カードを表示します。
-- `DanceScore.exe` に OCR パッケージは含まれません。自分でビルドする場合は Python 3.11 で `BuildExe.cmd` をダブルクリックします。成果物は `dist\DanceScore.exe` に出力されます。
+- メイン画面は 4 ページです。曲ライブラリ（`/`）、履歴（`/history`）、プレイ回数（`/plays`）、個人統計（`/stats`）を用意しています。新しい成績が保存されると、各ページがスコア、ランプ、成長履歴を自動更新し、通知カードを表示します。
+- 個人統計ページおよびゲームフォルダー設定ダイアログから、CSV・JSON 形式の成績エクスポートと整合性検証済みの SQLite バックアップをダウンロードできます。
+- 自分でビルドする場合は Python 3.11 で `BuildExe.cmd` をダブルクリックします。成果物は `dist\DanceScore.exe` に出力されます。
 
 ## スコア、ランプ、ベスト記録のルール
 
 正常終了し、判定と曲の識別情報が確認できた場合、システムは次の式で計算します。
 
-- `judged_total = Perfect + Cool + Bad + Miss`
 - `EX Score = Perfect * 2 + Cool`
-- 独自 MAX（`custom-judged-v1`）は `judged_total * 2` です。ゲーム公式の MAX 定義とは分けて表示します。
+- ゲームフォルダー同期では `chartJudged` を用いて `MAX = chartJudged * 2`（`iidx-v2-independent-max`）を計算します。旧 OCR ツールで保存済みの履歴記録（`custom-judged-v1` を含む）もデータベース内に保持され、そのまま表示されます。
 - MAX との差が 0 から 150 までは `MAX -差分` を表示し、150 を超える場合はパーセント（小数点以下 2 桁）を表示します。
 
 ベスト記録とデータ保護のルールは次のとおりです。
@@ -35,8 +35,8 @@
 - **My Best Score** と **Best Clear Lamp** は完全に独立して集計します。有効な EX の根拠を持つ `FAILED` 記録は最高 EX を更新できますが、クリアランプは上書きしません。
 - ベストランプの順位は `ACP > AC > CLEAR > FAILED > UNPLAYED` です。`FAILED` の部分判定から完全な MAX を推定せず、不明な場合は `NULL` を保持します。
 - 同じ曲と難易度で異なる `judged_total` が発生した場合、各記録は保存したうえで該当記録のランプを `PENDING` とし、その譜面の比較とベスト更新を一時停止します。
-- 正式な成績の送信前やゲーム同期のバッチ書き込み前には、SQLite バックアップを自動作成します（最新 10 件を保持）。正式記録はトリガーにより変更と削除を禁止しています。
-- 曲ライブラリの **Recent Update** には、初回登録または My Best を更新した最新 30 件の曲と難易度を表示します。履歴ページでは曲名・アーティスト検索、難易度・ランプでの絞り込み、元のリザルト証拠の確認ができます。
+- ゲーム同期で新しい成績をバッチ書き込みする前には、検証済みの SQLite バックアップを自動作成します（最新 10 件を保持）。正式記録はトリガーにより変更と削除を禁止しています。
+- 曲ライブラリの **Recent Update** には、初回登録または My Best を更新した最新 30 件の曲と難易度を表示します。履歴ページでは曲名・アーティスト検索、難易度・ランプでの絞り込み、元のリザルト詳細の確認ができます（旧 OCR 記録は `data\monitor\sessions` が残っていれば元画像も表示できます）。
 
 ## ソースコードから実行する
 
@@ -83,14 +83,6 @@ python -m dance_results.official_import --csv '.\song_table.csv'
 python -m dance_results.official_import --csv '.\song_table.csv' --import
 ```
 
-### OCR 監視と手動確認（ソースコード実行時の予備機能）
-
-ゲームフォルダーモードでは OCR を使用しません。開発や特殊な用途で旧来のウィンドウ監視とリザルト OCR を使う場合は、独立した Python 3.11 の OCR 環境でソースコードから実行します。
-
-- `MonitorGUI.cmd` をダブルクリックして監視画面を開くか、ブラウザーで `/monitor` または `/reviews` を直接開きます（これら 2 つの旧ページは曲ライブラリと履歴のナビゲーションから非表示にしています）。
-- `OCRStatic.cmd` で `tests/專案測試圖片/` の静止画を一括認識し、`OCRRegression.cmd` で OCR 回帰テストを実行します。
-- 監視はゲームウィンドウの画像だけを取得し、メモリ読み取り、インジェクション、ゲーム操作は行いません。詳細は[Phase 4B 監視の説明](docs/PHASE4B_MONITOR.md)と[Phase 5A 送信設計](docs/PHASE5A_SUBMISSIONS.md)を参照してください。
-
 ## データベースとスキャンの境界
 
 データ構造は `Pack -> Song -> GameDifficulty -> PlayRecord` です。Schema 11 では、カタログ譜面が未登録の自作曲に対して `PlayRecord.song_id` で直接紐付ける正式記録にも対応しています。全テーブル、インデックス、トリガー、マイグレーション手順は[docs/DATABASE.md](docs/DATABASE.md)にまとめています。
@@ -108,12 +100,9 @@ python -m dance_results.official_import --csv '.\song_table.csv' --import
 python -X utf8 -m unittest discover -s tests
 ```
 
-OCR 用の仮想環境を使う場合は `.venv-ocr\Scripts\python.exe -X utf8 -m unittest discover -s tests` を実行します。OCR 静止画回帰テストは `OCRRegression.cmd` を実行します。
-
 ## 関連ドキュメント
 
 - [ユーザーガイド](docs/USER_GUIDE.md)
-- [友人向けインストール・使用手順](docs/FRIEND_SETUP.md)
 - [ゲームフォルダーモード](docs/GAME_RESULTS.md)
 - [SQLite Schema 12 データモデル](docs/DATABASE.md)
 - [公式 K モードインポートの説明](docs/OFFICIAL_IMPORT.md)
