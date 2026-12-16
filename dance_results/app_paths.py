@@ -38,12 +38,3 @@ def legacy_monitor_directory(
     if db.resolve() == default_database().resolve():
         return data_dir() / 'monitor'
     return db.parent / f'{db.stem}-monitor'
-
-
-def ocr_available() -> bool:
-    """The OCR monitor needs optional packages the packaged exe leaves out."""
-    import importlib.util
-    try:
-        return all(importlib.util.find_spec(name) is not None for name in ('rapidocr', 'numpy', 'PIL'))
-    except (ImportError, ValueError):
-        return False

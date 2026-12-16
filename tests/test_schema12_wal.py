@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import json
@@ -25,7 +24,6 @@ from dance_results.migrations_v8 import migrate_v7
 from dance_results.migrations_v9 import migrate_v8
 from dance_results.migrations_v10 import migrate_v9
 from dance_results.migrations_v11 import migrate_v10
-from dance_results.monitor_tracking import atomic_json
 from dance_results.sqlite_safety import (
     audit,
     check_integrity,
@@ -602,52 +600,6 @@ class LibraryServiceInterfaceTests(unittest.TestCase):
         self.service._catalog(None)
         after = self.service._stamp()
         self.assertEqual(before, after)
-
-
-class AtomicJsonTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
-
-    def test_atomic_json_does_not_overwrite_fixed_dot_tmp_sibling(self):
-        target = self.base / 'session.json'
-        unrelated_tmp = target.with_suffix('.tmp')
-        unrelated_tmp.write_text('keep me', encoding='utf-8')
-        atomic_json(target, {'ok': True, 'title': '中文'})
-        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'ok': True, 'title': '中文'})
-        self.assertEqual(unrelated_tmp.read_text(encoding='utf-8'), 'keep me')
-        stray = [p for p in self.base.iterdir() if p.name.startswith('session.json.')]
-        self.assertEqual(stray, [])
-
-    def test_atomic_json_cleans_up_temp_file_on_replace_failure(self):
-        target = self.base / 'state.json'
-        target.write_text('{"version": 1}', encoding='utf-8')
-        with patch('dance_results.monitor_tracking.os.replace', side_effect=OSError('replace failed')):
-            with self.assertRaises(OSError):
-                atomic_json(target, {'version': 2})
-        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'version': 1})
-        self.assertEqual(list(self.base.iterdir()), [target])
-
-    def test_atomic_json_concurrent_writes_for_same_stem_never_collide(self):
-        paths = [self.base / f'shared.ext{i}' for i in range(6)]
-
-        def write_many(index: int) -> None:
-            path = paths[index]
-            for iteration in range(20):
-                atomic_json(path, {'index': index, 'iteration': iteration})
-
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [pool.submit(write_many, i) for i in range(6)]
-            for future in futures:
-                future.result()
-
-        for index, path in enumerate(paths):
-            self.assertEqual(
-                json.loads(path.read_text(encoding='utf-8')),
-                {'index': index, 'iteration': 19},
-            )
-        self.assertEqual(sorted(self.base.iterdir()), sorted(paths))
 
 
 class BestsPolicyAliasHelperTests(unittest.TestCase):

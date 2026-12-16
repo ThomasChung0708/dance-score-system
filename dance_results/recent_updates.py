@@ -5,8 +5,26 @@ from .bests_policy import VERIFIED_EX,EX_POLICY
 from .game_sync import SOURCE as GAME_RESULT_SOURCE
 from .score_comparison import comparison
 from .scoring import percentage_display
-from .note_review import result_time
 from .songs import record_display_title
+
+
+def result_time(session):
+    """Only a timezone-aware result/end timestamp, never submission or start."""
+    result = session.get('result') or {}
+    for source, value in (
+        ('session.ended_at', session.get('ended_at')),
+        ('result.captured_at', result.get('captured_at')),
+        ('result.observed_at', result.get('observed_at')),
+    ):
+        try:
+            if (
+                isinstance(value, str)
+                and datetime.fromisoformat(value.replace('Z', '+00:00')).tzinfo is not None
+            ):
+                return value, source
+        except ValueError:
+            pass
+    return None, None
 
 
 def recent_updates(db,limit=30):
