@@ -181,11 +181,12 @@ def migrate_v11(db, path, *, new_database: bool = False) -> dict:
         check_integrity(db)
         columns = projection(db)
         before = audit(db, columns)
-        bests_query = 'SELECT * FROM difficulty_bests ORDER BY song_id, difficulty, difficulty_id'
-        bests = [tuple(r) for r in db.execute(bests_query)]
         backup = None if new_database else verified_backup(db, path, 'pre-v12-song-index')
 
         db.execute('CREATE INDEX IF NOT EXISTS records_song_index ON play_records(song_id)')
+
+        bests_query = 'SELECT * FROM difficulty_bests ORDER BY song_id, difficulty, difficulty_id'
+        bests = [tuple(r) for r in db.execute(bests_query)]
 
         trigger_when = validation_sql()
         for name, operation in (

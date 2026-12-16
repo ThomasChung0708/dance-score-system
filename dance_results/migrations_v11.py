@@ -96,9 +96,15 @@ def migrate_v10(db, path, *, new_database=False):
                     ' ON play_records WHEN ' + validation_sql() +
                     " BEGIN SELECT RAISE(ABORT,'formal result MAX or comparison evidence is incomplete'); END")
             db.execute(sql)
+        db.execute('CREATE INDEX _migrate_v11_temp_song_index ON play_records(song_id)')
+        after_bests = [
+            tuple(r)
+            for r in db.execute('SELECT * FROM difficulty_bests ORDER BY difficulty_id')
+        ]
+        db.execute('DROP INDEX _migrate_v11_temp_song_index')
         after = audit(db, columns)
         check_integrity(db)
-        if before != after or bests != [tuple(r) for r in db.execute('SELECT * FROM difficulty_bests ORDER BY difficulty_id')]:
+        if before != after or bests != after_bests:
             raise ValueError('Historical data or bests changed; migration rolled back.')
         result = dict(from_version=10, to_version=11, backup_path=backup,
             before=before, after=after, all_ids_values_and_history_preserved=True,
