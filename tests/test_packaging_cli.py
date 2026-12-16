@@ -1,11 +1,13 @@
 """Tests for packaged CLI encoding, package defaults, and DOM runtime lookup."""
 from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
 from io import StringIO
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +26,17 @@ def _cp1252_env() -> dict[str, str]:
         f'{REPO_ROOT}{os.pathsep}{existing}' if existing else str(REPO_ROOT)
     )
     return env
+
+
+def _load_packaged_entry():
+    spec = importlib.util.spec_from_file_location(
+        'dance_score_packaged_entry',
+        REPO_ROOT / 'packaging' / 'DanceScore.py',
+    )
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 class PackagingCliTests(unittest.TestCase):
@@ -75,6 +88,167 @@ class PackagingCliTests(unittest.TestCase):
             code = cli_main.main([])
         self.assertEqual(code, 2)
         self.assertIn('--root', stderr.getvalue())
+
+    def test_packaged_run_logs_nonzero_exit_and_unexpected_exception(self):
+        entry = _load_packaged_entry()
+        with tempfile.TemporaryDirectory() as temp:
+            temp_data = Path(temp) / 'data'
+            log_path = temp_data / 'dancescore-startup.log'
+
+            with patch.object(entry, 'data_dir', return_value=temp_data), patch.object(
+                entry, '_owns_standalone_console', return_value=False
+            ):
+                with patch.object(entry, 'main', return_value=2):
+                    code = entry.run(['--no-browser'])
+                self.assertEqual(code, 2)
+                self.assertTrue(log_path.is_file())
+                content = log_path.read_text(encoding='utf-8')
+                self.assertIn('exit_code=2', content)
+                self.assertIn('--no-browser', content)
+
+                stderr = StringIO()
+                with redirect_stderr(stderr), patch.object(
+                    entry, 'main', side_effect=RuntimeError('模擬啟動失敗')
+                ):
+                    code = entry.run(['--port', '0'])
+                self.assertEqual(code, 1)
+                self.assertIn('RuntimeError: 模擬啟動失敗', stderr.getvalue())
+                content = log_path.read_text(encoding='utf-8')
+                self.assertIn('RuntimeError: 模擬啟動失敗', content)
+
+                size_before_excluded = log_path.stat().st_size
+                with patch.object(entry, 'main', side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        entry.run([])
+                with patch.object(entry, 'main', side_effect=SystemExit(0)):
+                    with self.assertRaises(SystemExit) as exited:
+                        entry.run(['--help'])
+                self.assertEqual(exited.exception.code, 0)
+                with patch.object(entry, 'main', side_effect=SystemExit(None)):
+                    with self.assertRaises(SystemExit) as exited_none:
+                        entry.run([])
+                self.assertIsNone(exited_none.exception.code)
+                self.assertEqual(log_path.stat().st_size, size_before_excluded)
+
+            unwritable_parent = Path(temp) / 'file-not-dir'
+            unwritable_parent.write_text('x', encoding='utf-8')
+            with patch.object(
+                entry, 'data_dir', return_value=unwritable_parent / 'data'
+            ), patch.object(
+                entry, '_owns_standalone_console', return_value=False
+            ), patch.object(
+                entry, 'main', return_value=2
+            ):
+                self.assertEqual(entry.run(['--no-browser']), 2)
+
+    def test_owns_standalone_console_and_pause_behavior(self):
+        entry = _load_packaged_entry()
+
+        class _FakeStdin:
+            def __init__(self, tty: bool):
+                self._tty = tty
+
+            def isatty(self) -> bool:
+                return self._tty
+
+        def _fake_ctypes(process_count: int):
+            kernel32 = types.SimpleNamespace(
+                GetConsoleProcessList=lambda buf, length: process_count
+            )
+            windll = types.SimpleNamespace(kernel32=kernel32)
+            return types.SimpleNamespace(
+                c_uint32=entry.ctypes.c_uint32,
+                windll=windll,
+            )
+
+        cases = [
+            ('win32', True, _FakeStdin(True), 1, True),
+            ('win32', True, _FakeStdin(True), 2, True),
+            ('win32', True, _FakeStdin(True), 3, False),
+            ('win32', True, _FakeStdin(True), 0, False),
+            ('win32', False, _FakeStdin(True), 1, False),
+            ('win32', True, _FakeStdin(False), 1, False),
+            ('win32', True, None, 1, False),
+            ('linux', True, _FakeStdin(True), 1, False),
+        ]
+        for platform_name, is_frozen, fake_stdin, proc_count, expected in cases:
+            with self.subTest(
+                platform=platform_name,
+                frozen=is_frozen,
+                stdin=None if fake_stdin is None else fake_stdin.isatty(),
+                proc_count=proc_count,
+            ):
+                with patch.object(entry.sys, 'platform', platform_name), patch.object(
+                    entry, 'frozen', return_value=is_frozen
+                ), patch.object(entry.sys, 'stdin', fake_stdin), patch.object(
+                    entry, 'ctypes', _fake_ctypes(proc_count)
+                ):
+                    self.assertEqual(entry._owns_standalone_console(), expected)
+
+        with tempfile.TemporaryDirectory() as temp:
+            temp_data = Path(temp) / 'data'
+            with patch.object(entry, 'data_dir', return_value=temp_data):
+                with patch.object(
+                    entry, '_owns_standalone_console', return_value=True
+                ), patch.object(entry, 'main', return_value=2), patch(
+                    'builtins.input', return_value=''
+                ) as mock_input:
+                    self.assertEqual(entry.run(['--no-browser']), 2)
+                    mock_input.assert_called_once_with('啟動失敗；按 Enter 關閉視窗...')
+
+                with patch.object(
+                    entry, '_owns_standalone_console', return_value=True
+                ), patch.object(entry, 'main', return_value=2), patch(
+                    'builtins.input', side_effect=EOFError
+                ) as mock_input_eof:
+                    self.assertEqual(entry.run(['--no-browser']), 2)
+                    mock_input_eof.assert_called_once_with('啟動失敗；按 Enter 關閉視窗...')
+
+                with patch.object(
+                    entry, '_owns_standalone_console', return_value=True
+                ), patch.object(entry, 'main', return_value=0), patch(
+                    'builtins.input'
+                ) as mock_input_ok:
+                    self.assertEqual(entry.run(['--no-browser']), 0)
+                    mock_input_ok.assert_not_called()
+
+                with patch.object(
+                    entry, '_owns_standalone_console', return_value=False
+                ), patch.object(entry, 'main', return_value=2), patch(
+                    'builtins.input'
+                ) as mock_input_non_standalone:
+                    self.assertEqual(entry.run(['--no-browser']), 2)
+                    mock_input_non_standalone.assert_not_called()
+
+    def test_packaged_entry_failure_in_subprocess_does_not_hang(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            bad_db = temp_path / 'corrupt.sqlite3'
+            bad_db.write_text('not a sqlite database', encoding='utf-8')
+            temp_data = temp_path / 'data'
+            script = (
+                'import importlib.util, pathlib, sys; '
+                f'spec = importlib.util.spec_from_file_location("entry", {str(REPO_ROOT / "packaging" / "DanceScore.py")!r}); '
+                'mod = importlib.util.module_from_spec(spec); '
+                'spec.loader.exec_module(mod); '
+                f'mod.data_dir = lambda: pathlib.Path({str(temp_data)!r}); '
+                f'raise SystemExit(mod.run(["--database", {str(bad_db)!r}, "--no-browser"]))'
+            )
+            result = subprocess.run(
+                [sys.executable, '-c', script],
+                env=_cp1252_env(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=15,
+            )
+            stdout = result.stdout.decode('utf-8', errors='replace')
+            stderr = result.stderr.decode('utf-8', errors='replace')
+            self.assertEqual(result.returncode, 2, stdout + stderr)
+            self.assertIn('正在開啟歌曲資料庫，請稍候...', stdout)
+            self.assertIn('無法啟動歌曲庫介面', stdout)
+            log_path = temp_data / 'dancescore-startup.log'
+            self.assertTrue(log_path.is_file())
+            self.assertIn('exit_code=2', log_path.read_text(encoding='utf-8'))
 
 
 class DomRuntimeResolutionTests(unittest.TestCase):

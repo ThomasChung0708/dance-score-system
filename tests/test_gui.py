@@ -6,13 +6,15 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 from dance_results.database import LibraryDatabase
+from dance_results import gui as gui_module
 from dance_results.gui import create_server
 from dance_results.library_service import LibraryError, LibraryService
 from dance_results.migrations_v3 import migrate_v2
@@ -293,6 +295,35 @@ class GuiServiceTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+    def test_main_prints_startup_progress_before_create_server_and_keeps_help_clean(self):
+        stdout = StringIO()
+        observed_before_server = []
+
+        def fake_create_server(database, port, monitor_directory):
+            observed_before_server.append(stdout.getvalue())
+            raise OSError('simulated startup failure')
+
+        with redirect_stdout(stdout), patch.object(
+            gui_module, 'create_server', side_effect=fake_create_server
+        ):
+            code = gui_module.main(['--database', str(self.path), '--no-browser'])
+
+        self.assertEqual(code, 2)
+        self.assertEqual(len(observed_before_server), 1)
+        self.assertIn('正在開啟歌曲資料庫，請稍候...', observed_before_server[0])
+        full_output = stdout.getvalue()
+        self.assertLess(
+            full_output.index('正在開啟歌曲資料庫，請稍候...'),
+            full_output.index('無法啟動歌曲庫介面：simulated startup failure'),
+        )
+
+        help_stdout = StringIO()
+        with redirect_stdout(help_stdout):
+            with self.assertRaises(SystemExit) as exited:
+                gui_module.main(['--help'])
+        self.assertEqual(exited.exception.code, 0)
+        self.assertNotIn('正在開啟歌曲資料庫，請稍候...', help_stdout.getvalue())
 
 
 if __name__=='__main__':unittest.main()
