@@ -36,7 +36,7 @@ SHA64_A = 'a' * 64
 SHA64_B = 'b' * 64
 
 
-def _build_schema11_db(path: Path) -> None:
+def _build_schema10_db(path: Path) -> None:
     with closing(sqlite3.connect(path)) as db:
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
@@ -55,9 +55,38 @@ def _build_schema11_db(path: Path) -> None:
             migrate_v7,
             migrate_v8,
             migrate_v9,
-            migrate_v10,
         ):
             migrate(db, path, new_database=True)
+
+
+def _build_schema11_db(path: Path) -> None:
+    _build_schema10_db(path)
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        migrate_v10(db, path, new_database=True)
+
+
+class _PlanRecordingConnection(sqlite3.Connection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.bests_plans: list[str] = []
+        self.created_song_index = False
+        self.fail_on_bests_after_index = False
+
+    def execute(self, sql, *args):
+        normalized = ' '.join(sql.split())
+        if 'CREATE INDEX' in normalized and 'records_song_index' in normalized:
+            self.created_song_index = True
+        if normalized.startswith('SELECT * FROM difficulty_bests'):
+            if self.fail_on_bests_after_index and self.created_song_index:
+                raise RuntimeError('injected failure after CREATE INDEX')
+            plan = ' '.join(
+                str(r[3])
+                for r in super().execute('EXPLAIN QUERY PLAN ' + sql).fetchall()
+            )
+            self.bests_plans.append(plan)
+        return super().execute(sql, *args)
 
 
 def _seed_catalog(db: sqlite3.Connection) -> dict[str, int]:
@@ -1238,6 +1267,95 @@ class Schema12MigrationAndEquivalenceTests(unittest.TestCase):
                 db11.execute(bests_query).fetchall(),
                 db12.execute(bests_query).fetchall(),
             )
+
+    def test_migrate_v11_uses_records_song_index_for_all_bests_queries_and_backups_v11(self):
+        from dance_results.migrations_v12 import migrate_v11
+
+        db_path = self.base / 'v11-plan.sqlite3'
+        _build_schema11_db(db_path)
+        with closing(sqlite3.connect(db_path, factory=_PlanRecordingConnection)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            self._populate_representative_records(db)
+            result = migrate_v11(db, db_path)
+
+            self.assertGreaterEqual(len(db.bests_plans), 2)
+            for idx, plan in enumerate(db.bests_plans):
+                with self.subTest(bests_query_index=idx):
+                    self.assertIn('records_song_index', plan)
+
+            with closing(sqlite3.connect(result['backup_path'])) as backup:
+                self.assertEqual(backup.execute('PRAGMA user_version').fetchone()[0], 11)
+                backup_indexes = {
+                    r[0]
+                    for r in backup.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    ).fetchall()
+                }
+                self.assertNotIn('records_song_index', backup_indexes)
+
+    def test_migrate_v11_failure_after_create_index_rolls_back_without_index(self):
+        from dance_results.migrations_v12 import migrate_v11
+
+        db_path = self.base / 'v11-rollback-after-index.sqlite3'
+        _build_schema11_db(db_path)
+        with closing(sqlite3.connect(db_path, factory=_PlanRecordingConnection)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            self._populate_representative_records(db)
+            before = audit(db)
+            schema_before = db.execute(
+                'SELECT type,name,sql FROM sqlite_master ORDER BY type,name'
+            ).fetchall()
+            db.fail_on_bests_after_index = True
+            with self.assertRaisesRegex(RuntimeError, 'injected failure after CREATE INDEX'):
+                migrate_v11(db, db_path)
+
+            self.assertTrue(db.created_song_index)
+            self.assertEqual(len(db.bests_plans), 0)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            check_integrity(db)
+            self.assertEqual(audit(db), before)
+            self.assertEqual(
+                db.execute('SELECT type,name,sql FROM sqlite_master ORDER BY type,name').fetchall(),
+                schema_before,
+            )
+            indexes = {
+                r[0]
+                for r in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                ).fetchall()
+            }
+            self.assertNotIn('records_song_index', indexes)
+
+    def test_migrate_v10_uses_temp_song_index_for_post_rebuild_bests_and_drops_it(self):
+        db_path = self.base / 'v10-plan.sqlite3'
+        _build_schema10_db(db_path)
+        with closing(sqlite3.connect(db_path, factory=_PlanRecordingConnection)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            _seed_catalog(db)
+            db.execute(
+                "INSERT INTO play_sessions(session_id,player_name,play_mode,room_status,player_status) "
+                "VALUES('v10-rec','Tester','single','result','completed')"
+            )
+            db.execute(
+                "INSERT INTO play_records(session_id,difficulty_id,played_at,completion_status,"
+                "perfect,cool,bad,miss,ex_score,lamp_status,match_status,validation_status,evidence_json) "
+                "VALUES('v10-rec',1001,'2026-01-01T00:00:00Z','COMPLETED',90,5,3,2,185,'CLEAR','confirmed','verified','{}')"
+            )
+            db.commit()
+
+            migrate_v10(db, db_path, new_database=True)
+
+            self.assertEqual(len(db.bests_plans), 2)
+            self.assertIn('_migrate_v11_temp_song_index', db.bests_plans[1])
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            check_integrity(db)
+            indexes = {
+                r[0]
+                for r in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                ).fetchall()
+            }
+            self.assertNotIn('_migrate_v11_temp_song_index', indexes)
 
 
 if __name__ == '__main__':
