@@ -18,6 +18,7 @@ from dance_results.library_service import LibraryError, LibraryService
 from dance_results.migrations_v3 import migrate_v2
 from dance_results.migrations_v4 import data_audit, migrate_v3
 from dance_results.scanner import scan_library
+from tests._legacy_records import DEFAULT_PNG, insert_legacy_record
 import test_connect_final as fixture
 
 
@@ -212,6 +213,86 @@ class GuiServiceTests(unittest.TestCase):
             self.assertEqual((detail['difficulties'][2]['game_level'],detail['difficulties'][2]['total_notes']),(25,153))
             self.assertTrue(all(not d['exists'] for d in server.service.detail(self.root_id,self.ids[1])['difficulties']))
         finally:server.shutdown();server.server_close();thread.join()
+
+    def test_legacy_ocr_record_http_reads_and_screenshot_fallback(self):
+        monitor_dir = self.base / 'library-monitor'
+        record = insert_legacy_record(
+            self.path,
+            song_id=self.ids[0],
+            confirmation_method='manual_review',
+            monitor_dir=monitor_dir,
+        )
+        record_id = record['record_id']
+        screenshot_path = Path(record['screenshot_path'])
+        self.assertTrue(screenshot_path.is_file())
+
+        def start_server(mon_dir):
+            server = create_server(self.path, monitor_directory=mon_dir, game_sync=False)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            return server, thread
+
+        def get(server, route):
+            req = Request(
+                f'http://127.0.0.1:{server.server_port}{route}',
+                headers={'X-Dance-Token': server.session_token},
+            )
+            with urlopen(req, timeout=5) as response:
+                return response.status, response.headers.get('Content-Type'), response.read()
+
+        server, thread = start_server(None)
+        try:
+            status, _, raw = get(server, '/api/history')
+            self.assertEqual(status, 200)
+            history = json.loads(raw)
+            self.assertEqual([r['record_id'] for r in history['records']], [record_id])
+            self.assertEqual(history['records'][0]['confirmation_method'], 'manual_review')
+
+            status, _, raw = get(server, '/api/recent-updates')
+            self.assertEqual(status, 200)
+            updates = json.loads(raw)['updates']
+            self.assertEqual([u['record_id'] for u in updates], [record_id])
+
+            status, _, raw = get(server, '/api/plays/top')
+            self.assertEqual(status, 200)
+            songs = json.loads(raw)['songs']
+            self.assertEqual([s['song_id'] for s in songs], [self.ids[0]])
+            self.assertEqual(songs[0]['best_ex_score'], record['ex_score'])
+
+            status, _, raw = get(server, f'/api/history/detail?record_id={record_id}')
+            self.assertEqual(status, 200)
+            detail = json.loads(raw)
+            self.assertEqual(detail['record_id'], record_id)
+            self.assertEqual(detail['confirmation_method'], 'manual_review')
+
+            status, content_type, image_bytes = get(
+                server, f'/api/history/image?record_id={record_id}',
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(content_type, 'image/png')
+            self.assertEqual(image_bytes, DEFAULT_PNG)
+
+            screenshot_path.unlink()
+            with self.assertRaises(HTTPError) as missing_png:
+                get(server, f'/api/history/image?record_id={record_id}')
+            self.assertEqual(missing_png.exception.code, 404)
+            missing_png.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        missing_monitor = self.base / 'missing-monitor'
+        server, thread = start_server(missing_monitor)
+        try:
+            with self.assertRaises(HTTPError) as missing_dir:
+                get(server, f'/api/history/image?record_id={record_id}')
+            self.assertEqual(missing_dir.exception.code, 404)
+            missing_dir.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
 
 if __name__=='__main__':unittest.main()

@@ -61,9 +61,9 @@ class GameEventTests(unittest.TestCase):
     def test_missing_library_status_ignores_events_without_opening(self):
         server = self.start_server()
         server.service.path = self.base / 'missing.sqlite3'
-        server.automatic.event_feed.publish(123)
+        server.storage.event_feed.publish(123)
         with patch.object(server.service, 'open') as opened:
-            status = server.automatic.status()
+            status = server.storage.status()
         opened.assert_not_called()
         self.assertIs(status['library_ready'], False)
         self.assertEqual(status['events'], [])
@@ -72,34 +72,34 @@ class GameEventTests(unittest.TestCase):
     def test_ready_library_without_events_does_not_open(self):
         server = self.start_server()
         with patch.object(server.service, 'open') as opened:
-            status = server.automatic.status()
+            status = server.storage.status()
         opened.assert_not_called()
         self.assertIs(status['library_ready'], True)
         self.assertEqual(status['events'], [])
 
     def test_storage_open_conflict_race_returns_not_ready(self):
         server = self.start_server()
-        server.automatic.event_feed.publish(123)
+        server.storage.event_feed.publish(123)
         with patch.object(server.service, 'open', side_effect=LibraryError('missing', 409)):
-            status = server.automatic.status()
+            status = server.storage.status()
         self.assertIs(status['library_ready'], False)
         self.assertEqual(status['events'], [])
 
     def test_storage_unrelated_errors_propagate(self):
         server = self.start_server()
-        server.automatic.event_feed.publish(123)
+        server.storage.event_feed.publish(123)
         for error in (LibraryError('forbidden', 403), RuntimeError('unexpected')):
             with self.subTest(error=error), patch.object(server.service, 'open', side_effect=error):
                 with self.assertRaises(type(error)) as caught:
-                    server.automatic.status()
+                    server.storage.status()
                 self.assertIs(caught.exception, error)
 
     def test_storage_receipt_conflict_is_not_a_missing_library(self):
         server = self.start_server()
-        server.automatic.event_feed.publish(123)
+        server.storage.event_feed.publish(123)
         with patch.object(server.submissions, '_record', side_effect=LibraryError('receipt conflict', 409)):
             with self.assertRaisesRegex(LibraryError, 'receipt conflict'):
-                server.automatic.status()
+                server.storage.status()
 
     def test_missing_library_http_status_and_bootstrap_do_not_log_errors(self):
         server = self.start_server()
@@ -114,7 +114,7 @@ class GameEventTests(unittest.TestCase):
                 status = json.load(response)
             self.assertIs(status['library_ready'], False)
             self.assertEqual(status['events'], [])
-            server.automatic.event_feed.publish(123)
+            server.storage.event_feed.publish(123)
             self.assertEqual(self.storage(server), status)
             with patch.object(server.service, 'path', self.fixture.database):
                 with patch.object(server.service, 'open', side_effect=LibraryError('missing', 409)):
@@ -134,7 +134,8 @@ class GameEventTests(unittest.TestCase):
 
     def test_single_and_multiplayer_commit_one_receipt_each_and_duplicate_none(self):
         server = self.start_server()
-        self.assertIs(server.game.event_feed, server.automatic.event_feed)
+        self.assertIs(server.game.event_feed, server.storage.event_feed)
+        self.assertIs(server.event_feed, server.storage.event_feed)
         self.assertEqual(self.storage(server)['events'], [])
         for index, online in enumerate([False, True], start=1):
             with self.subTest(online=online):
