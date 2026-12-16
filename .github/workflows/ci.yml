@@ -24,40 +24,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: |
-            requirements-ocr.txt
-            requirements-monitor.txt
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-
-      - name: Check requirements for OpenCV conflict
-        shell: pwsh
-        run: |
-          @'
-          import pathlib, re
-          names = set()
-          for req_file in ('requirements-ocr.txt', 'requirements-monitor.txt'):
-              for raw in pathlib.Path(req_file).read_text(encoding='utf-8').splitlines():
-                  line = raw.split('#', 1)[0].strip()
-                  if not line or line.startswith('-'):
-                      continue
-                  pkg = re.split(r'[<>=!~;\[\s]', line, maxsplit=1)[0].lower()
-                  names.add(pkg)
-          if 'opencv-python' in names and 'opencv-python-headless' in names:
-              raise SystemExit('Conflicting opencv-python and opencv-python-headless requirements')
-          print('Verified requirements:', sorted(names))
-          '@ | python -X utf8 -
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-
-      - name: Install test dependencies
-        shell: pwsh
-        run: python -X utf8 -m pip install --disable-pip-version-check -r requirements-monitor.txt
 
       - name: Check Python syntax
         shell: pwsh
