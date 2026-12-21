@@ -29,6 +29,7 @@ PAGES = {
     '/history': 'history.html',
     '/plays': 'plays.html',
     '/stats': 'stats.html',
+    '/maintenance': 'maintenance.html',
 }
 
 STATIC_ASSETS = {
@@ -43,6 +44,7 @@ STATIC_ASSETS = {
     '/plays.js': ('plays.js', 'text/javascript; charset=utf-8'),
     '/stats.js': ('stats.js', 'text/javascript; charset=utf-8'),
     '/stats.css': ('stats.css', 'text/css; charset=utf-8'),
+    '/maintenance.js': ('maintenance.js', 'text/javascript; charset=utf-8'),
 }
 
 
@@ -264,6 +266,9 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                         result = recent_updates(lib.connection)
                 elif parsed.path == '/api/reviews/storage':
                     result = storage.status()
+                elif parsed.path == '/api/maintenance':
+                    from .maintenance import storage_status
+                    result = storage_status(path)
                 else:
                     raise LibraryError('找不到此頁面。', 404)
                 self._response(200, result)
@@ -311,6 +316,12 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                     result = service.save_difficulty(body)
                 elif route == '/api/scan':
                     result = service.start_scan(body.get('root_id'))
+                elif route == '/api/maintenance/compact':
+                    from .maintenance import compact
+                    result = compact(service)
+                elif route == '/api/maintenance/check-update':
+                    from .maintenance import check_update
+                    result = check_update()
                 else:
                     raise LibraryError('找不到此功能。', 404)
                 self._response(200, result)

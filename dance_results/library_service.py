@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import base64
 import hashlib
 import json
 import threading
@@ -12,7 +11,6 @@ from pathlib import Path
 from .database import LibraryDatabase
 from .models import GAME_DIFFICULTIES
 from .scanner import scan_library
-from .official_import import read_catalog, preview_catalog, import_catalog
 from .achievements import best_lamps_for_songs, progress_for_songs
 from .songs import catalog_display_title
 from .play_counts import counts_for_songs, played_song_ids, totals_for_songs
@@ -343,21 +341,3 @@ class LibraryService:
             self._write_lock.release()
             raise
         return self.scan_status()
-
-    def official_catalog(self,body,*,apply=False):
-        value=body.get('csv_base64');name=body.get('file_name')
-        if not isinstance(value,str) or len(value)>6*1024*1024 or not isinstance(name,str) or not 0<len(name)<=1024:
-            raise LibraryError('CSV 檔案資料不正確。')
-        try:catalog=read_catalog(base64.b64decode(value,validate=True),name)
-        except ValueError as error:raise LibraryError(str(error)) from error
-        if not apply:
-            try:return preview_catalog(self.path,catalog)
-            except ValueError as error:raise LibraryError(str(error)) from error
-        if body.get('expected_sha256')!=catalog.sha256:raise LibraryError('CSV 與預覽不同，請重新預覽。',409)
-        if not self._write_lock.acquire(blocking=False):raise LibraryError('歌曲庫正在寫入，請完成後再匯入。',409)
-        try:
-            try:result=import_catalog(self.path,catalog,expected_sha256=body['expected_sha256'])
-            except ValueError as error:raise LibraryError(str(error),409) from error
-            self.invalidate_cache()
-            return result
-        finally:self._write_lock.release()

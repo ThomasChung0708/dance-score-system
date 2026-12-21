@@ -9,15 +9,19 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -38,41 +42,12 @@ jobs:
             --exclude-module rapidocr --exclude-module windows_capture --exclude-module psutil --exclude-module tkinter `
             packaging\DanceScore.py
 
-      - name: Verify DanceScore.exe and generate SHA-256
+      - name: Verify DanceScore.exe (all GUI files bundled, --help runs) and write SHA-256
         shell: pwsh
-        run: |
-          @'
-          import hashlib, pathlib
-          from PyInstaller.archive.readers import CArchiveReader
-
-          exe = pathlib.Path('dist/DanceScore.exe')
-          if not exe.is_file() or exe.stat().st_size <= 0:
-              raise SystemExit('dist/DanceScore.exe is missing or empty')
-          with exe.open('rb') as handle:
-              if handle.read(2) != b'MZ':
-                  raise SystemExit('dist/DanceScore.exe is not a valid PE executable')
-          entries = {name.replace('\\', '/') for name in CArchiveReader(str(exe)).toc}
-          required = {
-              'dance_results/gui_assets/index.html',
-              'dance_results/gui_assets/plays.html',
-              'dance_results/gui_assets/app.js',
-          }
-          missing = sorted(required - entries)
-          if missing:
-              raise SystemExit(f'Missing bundled gui_assets in DanceScore.exe: {missing}')
-          digest = hashlib.sha256(exe.read_bytes()).hexdigest()
-          pathlib.Path('dist/DanceScore.exe.sha256').write_text(
-              f'{digest}  DanceScore.exe\n',
-              encoding='ascii',
-          )
-          print(f'Verified {exe} ({exe.stat().st_size} bytes, sha256={digest})')
-          '@ | python -X utf8 -
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
+        run: python -X utf8 packaging/verify_exe.py --sha256
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DanceScore-exe
           path: |
@@ -80,6 +55,7 @@ jobs:
             dist/DanceScore.exe.sha256
           if-no-files-found: error
 
+      # Friends only ever see a finished release: draft first, upload, then publish.
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -87,12 +63,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist\DanceScore.exe dist\DanceScore.exe.sha256 --clobber
-          } else {
-            gh release create $tag dist\DanceScore.exe dist\DanceScore.exe.sha256 --title $tag --generate-notes
+          $draft = gh release view $tag --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $draft -ne 'true') {
+            throw "Release $tag is already published; push a new tag instead of replacing its files."
           }
           if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+            gh release create $tag --draft --verify-tag --title "DanceScore $tag" --notes-file docs/UPDATE.md --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          gh release upload $tag dist\DanceScore.exe dist\DanceScore.exe.sha256 --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
