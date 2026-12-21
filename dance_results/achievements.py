@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import json
 
 from .bests_policy import ELIGIBLE, EX_POLICY, LAMP_ELIGIBLE, SCORE_ELIGIBLE, TIME_ORDER, VERIFIED_EX
-from .score_comparison import POLICY as COMPARISON_POLICY, comparison, total as judgment_total
+from .score_comparison import POLICY as COMPARISON_POLICY, total as judgment_total
 from .scoring import percentage_display
 
 RANK = {'UNPLAYED': 0, 'FAILED': 1, 'CLEAR': 2, 'AC': 3, 'ACP': 4}
@@ -247,71 +247,11 @@ def _legacy_bests(eligible_rows):
     )
 
 
-def song_result_progress(db, song_id, label):
-    """Known difficulty from reviewed evidence, without a catalog metadata row.
-
-    Unknown difficulties have no chart ranking. These aggregates never create
-    or infer chart levels, full note counts or difficulty IDs.
-    """
-    identity = "r.song_id=? AND json_extract(r.evidence_json,'$.values.difficulty')=?"
-    where = identity + ' AND ' + ELIGIBLE
-    args = (song_id, label)
-    p = empty_progress(label)
-    count = db.execute(
-        "SELECT COUNT(*),SUM(r.completion_status='COMPLETED') FROM play_records r WHERE " + where,
-        args,
-    ).fetchone()
-    p.update(record_count=count[0], completed_count=count[1] or 0)
-    if not count[0]:
-        return p
-
-    def get(order, extra=''):
-        return record_summary(
-            db.execute(
-                'SELECT ' + RECORD_FIELDS + ' FROM play_records r WHERE ' + where + extra + ' ORDER BY ' + order + ' LIMIT 1',
-                args,
-            ).fetchone()
-        )
-
-    compared = comparison(db, song_id, label)
-    p.update(comparison=compared, comparison_paused=compared['ranking_paused'], comparison_scope=EX_POLICY)
-    p['latest_record'] = get('julianday(r.played_at) DESC,r.record_id DESC')
-    p['best_score_record'] = get('r.ex_score DESC,' + TIME_ORDER, ' AND ' + VERIFIED_EX)
-    p['best_ex_score'] = p['best_score_record']['ex_score'] if p['best_score_record'] else None
-    p['best_lamp_record'] = get(
-        "CASE r.lamp_status WHEN 'ACP' THEN 4 WHEN 'AC' THEN 3 WHEN 'CLEAR' THEN 2 WHEN 'FAILED' THEN 1 ELSE 0 END DESC,"
-        + TIME_ORDER,
-        ' AND r.lamp_status IS NOT NULL AND ' + VERIFIED_EX,
-    )
-    if p['best_lamp_record']:
-        p['best_lamp'] = p['best_lamp_record']['lamp_status']
-        p['best_lamp_record_id'] = p['best_lamp_record']['record_id']
-    p['legacy_bests'] = dict(
-        db.execute(
-            "SELECT MAX(CASE WHEN r.completion_status='COMPLETED' THEN r.ex_score END) AS best_ex,"
-            " MAX(CASE r.lamp_status WHEN 'ACP' THEN 4 WHEN 'AC' THEN 3 WHEN 'CLEAR' THEN 2 WHEN 'FAILED' THEN 1 ELSE 0 END) AS lamp_rank"
-            ' FROM play_records r WHERE '
-            + where
-            + " AND COALESCE(json_extract(r.evidence_json,'$.scoring_version'),'')!='custom-judged-v1'",
-            args,
-        ).fetchone()
-    )
-    if not compared['ranking_paused'] and p['best_score_record']:
-        p['comparison_basis_notes'] = p['best_score_record']['total_notes']
-    if compared['ranking_paused'] and p['best_score_record']:
-        p['best_score_record']['display'] = None
-    p['recently_updated'] = _is_recent(p['latest_record']['confirmed_at'], datetime.now(timezone.utc))
-    p['last_feedback'] = p['latest_record']['feedback']
-    from .performance import update_summary
-    p['last_update'] = update_summary(p['latest_record'], p['last_feedback'], eligible=True)
-    return p
-
-
 def best_lamps_for_songs(db, song_ids):
     """The same chart lamps as progress_for_songs, without loading record details.
 
     Catalog charts use difficulty_bests (including its legacy fallback); charts
-    known only from result evidence use VERIFIED_EX, like song_result_progress.
+    known only from result evidence use VERIFIED_EX.
     Only charts with an earned best lamp are included, never empty placeholders.
     """
     ids = sorted(set(song_ids))

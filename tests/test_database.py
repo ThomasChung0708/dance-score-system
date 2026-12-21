@@ -48,7 +48,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(second.database["totals"]["game_difficulties"], 0)
         self.assertEqual(second.database["totals"]["scan_runs"], 2)
 
-    def test_title_update_preserves_song_id_and_previous_scan_snapshot(self):
+    def test_title_update_preserves_song_id_and_stores_compact_scan_summary(self):
         original = self.sync()
         self.file.write_text("#TITLE:Changed;", encoding="utf-8")
         changed = self.sync()
@@ -56,8 +56,31 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(changed.songs[0].saved_title, "Changed")
         self.assertEqual(changed.database["changes"]["updated_songs"], 1)
         self.assertEqual(changed.database["changes"]["updated_sources"], 1)
-        snapshot = self.library.connection.execute("SELECT report_json FROM scan_runs ORDER BY scan_id LIMIT 1").fetchone()[0]
-        self.assertEqual(json.loads(snapshot)["songs"][0]["title"], "Original")
+        snapshots = [
+            row[0]
+            for row in self.library.connection.execute(
+                "SELECT report_json FROM scan_runs ORDER BY scan_id"
+            ).fetchall()
+        ]
+        self.assertEqual(len(snapshots), 2)
+        for raw in snapshots:
+            self.assertLess(len(raw.encode("utf-8")), 1024)
+            parsed = json.loads(raw)
+            self.assertNotIn("songs", parsed)
+            self.assertNotIn("files", parsed)
+            self.assertNotIn("auxiliary_files", parsed)
+            self.assertNotIn("diagnostics", parsed)
+            self.assertEqual(parsed["root"], str(self.root))
+            self.assertTrue(parsed["complete_scan"])
+            self.assertEqual(parsed["summary"]["song_folder_count"], 1)
+            self.assertEqual(parsed["summary"]["source_file_count"], 1)
+        first_summary = json.loads(snapshots[0])
+        second_summary = json.loads(snapshots[1])
+        self.assertEqual(first_summary["changes"]["new_songs"], 1)
+        self.assertEqual(first_summary["changes"]["updated_songs"], 0)
+        self.assertEqual(second_summary["changes"]["new_songs"], 0)
+        self.assertEqual(second_summary["changes"]["updated_songs"], 1)
+        self.assertEqual(second_summary["totals"]["scan_runs"], 2)
 
     def test_dwi_bpm_round_trip_stable_ids_without_game_values(self):
         from dance_results.library_service import LibraryService

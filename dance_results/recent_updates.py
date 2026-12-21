@@ -3,7 +3,7 @@ from datetime import datetime
 import json
 from .bests_policy import VERIFIED_EX,EX_POLICY
 from .game_sync import SOURCE as GAME_RESULT_SOURCE
-from .score_comparison import comparison
+from .achievements import comparisons_for_songs
 from .scoring import percentage_display
 from .songs import record_display_title
 
@@ -35,15 +35,16 @@ def recent_updates(db,limit=30):
         'LEFT JOIN game_difficulties d ON d.difficulty_id=r.difficulty_id '
         'JOIN songs s ON s.song_id=COALESCE(r.song_id,d.song_id) LEFT JOIN packs p ON p.pack_id=s.pack_id '
         'WHERE ('+VERIFIED_EX+') ORDER BY r.record_id').fetchall()
-    bests={};latest={};blocked={};skipped=0
+    comparisons=comparisons_for_songs(db,{row['bound_song_id'] for row in rows})
+    bests={};latest={};skipped=0
     for row in rows:
         r=dict(row);r['song_id']=r.pop('bound_song_id');e=json.loads(r['evidence_json']);f=e.get('achievement_feedback') or {};policy=e.get('scoring_version')
         chart=(r['song_id'],r['difficulty']);key=(*chart,EX_POLICY)
-        if chart not in blocked:blocked[chart]=comparison(db,*chart)['ranking_paused']
+        paused=chart in comparisons and comparisons[chart]['ranking_paused']
         previous=bests.get(key);ex=r['ex_score'];basis=r['total_notes']
         compatible=True # MAX basis is never inferred from a partial FAILED total.
         expected=previous['ex'] if previous else None
-        qualifies=(not blocked[chart] and policy is not None and compatible and type(ex) is int and
+        qualifies=(not paused and policy is not None and compatible and type(ex) is int and
             all(type(r[k]) is int and r[k]>=0 for k in ('perfect','cool','bad','miss')) and ex==2*r['perfect']+r['cool'] and
             (expected is None or ex>expected) and f.get('new_score') is True and 'NEW_SCORE' in f.get('events',[]) and
             f.get('old_best_score')==expected and f.get('best_ex_score')==ex and

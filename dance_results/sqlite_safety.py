@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
 import sqlite3
 import stat
 from contextlib import closing
@@ -185,3 +187,129 @@ def verified_backup(db,path,label):
                     logger.warning('Could not delete failed backup: %s', failed, exc_info=True)
         raise
     return str(target)
+
+
+COMPACT_REPORT_BYTES = 4096
+
+
+def _connect_writable(path):
+    db = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+    db.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_MS}')
+    db.execute('PRAGMA foreign_keys=ON')
+    return db
+
+
+def _compact_columns(db):
+    """Everything compact_database must keep: all rows, all columns but report_json."""
+    columns = projection(db)
+    columns['scan_runs'] = [name for name in columns['scan_runs'] if name != 'report_json']
+    return columns
+
+
+def compact_database(db_path):
+    """Drop legacy full scan reports and VACUUM; a no-op when already compact.
+
+    Returns the pre-compact backup path, or None when nothing needed changing.
+    """
+    path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError(f'找不到資料庫：{path}')
+    with closing(_connect_writable(path)) as db:
+        check_integrity(db)
+        bloated = db.execute(
+            'SELECT COUNT(*) FROM scan_runs WHERE length(CAST(report_json AS BLOB))>?',
+            (COMPACT_REPORT_BYTES,),
+        ).fetchone()[0]
+        if not bloated and not db.execute('PRAGMA freelist_count').fetchone()[0]:
+            return None
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            backup = verified_backup(db, path, 'pre-compact')
+            columns = _compact_columns(db)
+            expected = audit(db, columns)
+            # Rows stay: play_records and others reference scan_id ON DELETE RESTRICT.
+            db.execute(
+                "UPDATE scan_runs SET report_json='{}' WHERE length(CAST(report_json AS BLOB))>?",
+                (COMPACT_REPORT_BYTES,),
+            )
+            db.execute('COMMIT')
+        except BaseException:
+            if db.in_transaction:
+                db.execute('ROLLBACK')
+            raise
+        db.execute('VACUUM')
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        check_integrity(db)
+        if audit(db, columns) != expected:
+            raise ValueError(f'壓縮後稽核不一致；請用備份還原：{backup}')
+    return backup
+
+
+def _remove_sidecars(path):
+    # -shm first: a live connection holds it, so Windows refuses before the -wal is touched.
+    for suffix in ('-shm', '-wal', '-journal'):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+
+def restore_backup(backup_path, target_db_path):
+    """Replace target_db_path with a verified copy of backup_path.
+
+    Returns the pre-restore backup of the old target, or None if there was none.
+    """
+    from .database import APPLICATION_ID, LibraryDatabase
+    from .migrations import SCHEMA_VERSION
+
+    source = Path(backup_path).expanduser().resolve()
+    target = Path(target_db_path).expanduser().resolve()
+    if not source.is_file():
+        raise ValueError(f'找不到備份檔：{source}')
+    if source == target:
+        raise ValueError('備份檔與目標資料庫是同一個檔案。')
+    with closing(open_readonly_connection(source)) as candidate:
+        app_id = candidate.execute('PRAGMA application_id').fetchone()[0]
+        version = candidate.execute('PRAGMA user_version').fetchone()[0]
+        if app_id != APPLICATION_ID or not 1 <= version <= SCHEMA_VERSION:
+            raise ValueError('備份檔不是本程式支援的資料庫版本。')
+        check_integrity(candidate)
+        expected = audit(candidate)
+
+    restoring = target.with_name(target.name + '.restoring')
+    restoring.unlink(missing_ok=True)
+    _remove_sidecars(restoring)
+    previous = None
+    if target.exists():
+        try:
+            with closing(_connect_writable(target)) as db:
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    previous = verified_backup(db, target, 'pre-restore')
+                finally:
+                    db.execute('ROLLBACK')
+        except (sqlite3.DatabaseError, ValueError):
+            # Unreadable or damaged target: keep its raw bytes instead of a verified copy.
+            logger.warning('Keeping a raw copy of unreadable database: %s', target, exc_info=True)
+            stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+            raw = target.parent / 'backups' / f'{target.stem}.pre-restore-raw.{stamp}.{uuid4().hex[:8]}.sqlite3'
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in ('', '-wal'):
+                if Path(str(target) + suffix).exists():
+                    shutil.copy2(str(target) + suffix, str(raw) + suffix)
+            previous = str(raw)
+    try:
+        with closing(open_readonly_connection(source)) as candidate, closing(sqlite3.connect(restoring)) as copy:
+            candidate.backup(copy)
+            copy.execute('PRAGMA journal_mode=DELETE')
+            check_integrity(copy)
+            if audit(copy) != expected:
+                raise ValueError('還原副本稽核失敗，目標資料庫未變更。')
+        try:
+            _remove_sidecars(target)
+        except PermissionError as exc:
+            raise ValueError('資料庫正被其他程式使用（例如歌曲庫視窗），請先關閉後再還原。') from exc
+        os.replace(restoring, target)
+    except BaseException:
+        restoring.unlink(missing_ok=True)
+        _remove_sidecars(restoring)
+        raise
+    LibraryDatabase(target).connection.close()
+    return previous

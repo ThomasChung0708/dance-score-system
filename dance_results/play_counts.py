@@ -20,24 +20,18 @@ JOINS = (
 LAMP_RANK = {'UNPLAYED': 0, 'FAILED': 1, 'CLEAR': 2, 'AC': 3, 'ACP': 4}
 
 
-def _song_batches(song_ids):
-    ids = sorted(set(song_ids))
-    for start in range(0, len(ids), 400):
-        batch = ids[start:start + 400]
-        yield ' WHERE ' + SONG_ID + ' IN (' + ','.join('?' for _ in batch) + ')', batch
-
-
 def counts_for_songs(db, song_ids):
     """Difficulty breakdowns only for the requested page or detail song."""
     result = {}
-    for where, args in _song_batches(song_ids):
-        for row in db.execute(
-            'SELECT ' + SONG_ID + ' AS song_id,' + DIFFICULTY + ' AS difficulty,COUNT(*) AS plays'
-            + JOINS + where + ' GROUP BY 1,2', args,
-        ):
-            item = result.setdefault(row['song_id'], dict(play_count=0, play_counts={}))
-            item['play_count'] += row['plays']
-            item['play_counts'][row['difficulty'] or 'UNKNOWN'] = row['plays']
+    # One json_each list instead of IN chunks: SONG_ID is not indexable, so each chunk was a full scan.
+    for row in db.execute(
+        'SELECT ' + SONG_ID + ' AS song_id,' + DIFFICULTY + ' AS difficulty,COUNT(*) AS plays'
+        + JOINS + ' WHERE ' + SONG_ID + ' IN (SELECT value FROM json_each(?)) GROUP BY 1,2',
+        (json.dumps(sorted(set(song_ids))),),
+    ):
+        item = result.setdefault(row['song_id'], dict(play_count=0, play_counts={}))
+        item['play_count'] += row['plays']
+        item['play_counts'][row['difficulty'] or 'UNKNOWN'] = row['plays']
     return result
 
 
@@ -49,12 +43,7 @@ def totals_for_songs(db):
 
 
 def played_song_ids(db, song_ids):
-    result = set()
-    for where, args in _song_batches(song_ids):
-        result.update(row['song_id'] for row in db.execute(
-            'SELECT DISTINCT ' + SONG_ID + ' AS song_id' + JOINS + where, args,
-        ))
-    return result
+    return set(totals_for_songs(db)).intersection(song_ids)
 
 
 def song_counts(db, song_id):

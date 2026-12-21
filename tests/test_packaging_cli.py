@@ -4,6 +4,7 @@ import importlib.util
 from io import StringIO
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -140,6 +141,36 @@ class PackagingCliTests(unittest.TestCase):
                 entry, 'main', return_value=2
             ):
                 self.assertEqual(entry.run(['--no-browser']), 2)
+
+    def test_packaged_compact_and_restore_skip_the_gui(self):
+        from dance_results.database import LibraryDatabase
+
+        entry = _load_packaged_entry()
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / 'data' / 'library.sqlite3'
+            LibraryDatabase(database).connection.close()
+            saved = Path(temp) / 'saved.sqlite3'
+            with patch.object(entry, 'main', side_effect=AssertionError('GUI started')), patch.object(
+                entry, 'data_dir', return_value=Path(temp) / 'data'
+            ):
+                for argv, code, text in (
+                    (['--compact', '--database', str(database)], 0, '已是精簡狀態'),
+                    (['--restore', str(saved), '--database', str(database)], 2, '還原失敗'),
+                    (['--compact', '--database', str(Path(temp) / 'missing.sqlite3')], 2, '壓縮失敗'),
+                ):
+                    stdout = StringIO()
+                    with self.subTest(argv=argv), redirect_stdout(stdout):
+                        self.assertEqual(entry.run(argv), code)
+                    self.assertIn(text, stdout.getvalue())
+                shutil.copy2(database, saved)
+                stdout = StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(
+                        entry.run(['--restore', str(saved), '--database', str(database)]), 0
+                    )
+                self.assertIn('已從備份還原資料庫', stdout.getvalue())
+                self.assertIn('還原前的資料庫備份', stdout.getvalue())
+            self.assertFalse((Path(temp) / 'data' / 'dancescore-startup.log').exists())
 
     def test_owns_standalone_console_and_pause_behavior(self):
         entry = _load_packaged_entry()
