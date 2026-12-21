@@ -1,17 +1,13 @@
 from __future__ import annotations
 
-import base64
 import csv
 import io
-import json
 import sqlite3
 import tempfile
-import threading
 import time
 import unittest
 from contextlib import closing
 from pathlib import Path
-from urllib.request import Request,urlopen
 from unittest.mock import patch
 
 import test_gui as gui_fixture
@@ -158,22 +154,6 @@ class OfficialImportTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(target)) as copy:source.backup(copy)
         with self.assertRaisesRegex(ValueError,'SONG'):import_catalog(target,self.catalog)
         with closing(sqlite3.connect(target)) as db:self.assertEqual(audit(db),self.before)
-
-    def test_http_preview_import_idempotence_large_payload_and_expected_sha(self):
-        server=create_server(self.path);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-        url=f'http://127.0.0.1:{server.server_port}'
-        data=csv_bytes([raw_row(title='長'*12000)])
-        body={'file_name':'song_table.csv','csv_base64':base64.b64encode(data).decode('ascii')}
-        def request(route,payload):
-            req=Request(url+route,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','X-Dance-Token':server.session_token})
-            with urlopen(req,timeout=10) as response:return json.load(response)
-        try:
-            preview=request('/api/official/preview',body);self.assertEqual(preview['changes']['new_songs'],1)
-            with LibraryDatabase(self.path) as library:self.assertEqual(audit(library.connection),self.before)
-            result=request('/api/official/import',{**body,'expected_sha256':preview['csv_sha256']});self.assertEqual(result['changes']['new_songs'],1)
-            result=request('/api/official/import',{**body,'expected_sha256':preview['csv_sha256']});self.assertEqual(result['changes']['new_songs'],0)
-            with self.assertRaises(LibraryError):server.service.official_catalog({**body,'expected_sha256':'stale'},apply=True)
-        finally:server.shutdown();server.server_close();thread.join()
 
 
 class OfficialMigrationTests(unittest.TestCase):

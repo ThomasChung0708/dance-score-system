@@ -257,12 +257,6 @@
   overflow-wrap: anywhere;
 }
 
-.last-achievement {
-  font-size: 11px;
-  color: var(--accent);
-  margin-top: 8px;
-}
-
 .song-progress {
   display: grid;
   grid-template-columns: repeat(3,minmax(0,1fr));
@@ -291,15 +285,6 @@
   font-size: 11px;
 }
 
-.recent-tag {
-  font-size: 11px;
-  letter-spacing: normal;
-  border: 0;
-  border-radius: 3px;
-  color: var(--accent);
-  padding: 0;
-}
-
 .song-result-panel {
   margin: 18px 0;
 }
@@ -312,7 +297,7 @@
   margin: 10px 0;
 }
 
-.recent-tag,.song-result-panel {
+.song-result-panel {
   animation: fx-fade .2s ease-out;
 }
 
@@ -325,35 +310,6 @@
 
 .motion-control[aria-pressed=true] {
   border-color: var(--accent);
-}
-
-.score-receipt {
-  margin: 20px 0;
-  padding: 20px;
-  background: var(--panel);
-  border: 1px solid #79559f;
-  border-radius: 2px;
-  animation: fx-fade .25s ease-out;
-  border-color: var(--line);
-}
-
-.score-receipt h3 {
-  margin: 8px 0 15px;
-}
-
-.score-receipt p {
-  font-size: 12px;
-  margin-top: 12px;
-}
-
-.score-receipt .page-link {
-  display: inline-block;
-  margin-top: 16px;
-}
-
-.receipt-score {
-  font-size: 17px!important;
-  font-variant-numeric: tabular-nums;
 }
 
 .achievement-notifications {
@@ -421,31 +377,6 @@
   margin-bottom: 12px;
   color: var(--text);
   overflow-wrap: anywhere;
-}
-
-.achievement-tags {
-  display: flex;
-  gap: 8px;
-  margin: 10px 0;
-}
-
-.achievement-tags span {
-  font-size: 12px;
-  color: var(--event);
-  border: 0;
-  border-radius: 3px;
-  padding: 0;
-  letter-spacing: normal;
-}
-
-.achievement-score,.achievement-path {
-  font-size: 12px;
-  color: var(--text);
-  margin-top: 10px;
-}
-
-.achievement-path {
-  color: var(--event);
 }
 
 .toast-leave {
@@ -572,10 +503,6 @@ html[data-reduced-motion=true] .toast-leave {
 
 .clear-lamp.lamp-settled {
   animation: none;
-}
-
-.achievement-tags:empty {
-  display: none;
 }
 
 .note-exception-mark {
@@ -859,14 +786,6 @@ html[data-reduced-motion=true] .toast-leave {
 
 .achievement-toast .update-badge {
   font-size: 12px;
-}
-
-.score-receipt .update-summary {
-  margin: 15px 0;
-}
-
-.score-receipt .score-status {
-  margin-top: 12px;
 }
 
 .double-update .lamp-upgrade,.double-update .lamp-upgrade::after {

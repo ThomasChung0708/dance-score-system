@@ -29,10 +29,6 @@
   font-weight: 700;
 }
 
-.sheet-emblem {
-  display: none;
-}
-
 .history-note {
   color: var(--muted);
   font-size: 12px;

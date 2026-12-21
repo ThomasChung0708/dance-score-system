@@ -138,35 +138,10 @@ h3 {
   min-width: 0;
 }
 
-.brand-mark {
-  display: none;
-  place-items: center;
-  width: 46px;
-  height: 46px;
-  background: var(--panel);
-  border-radius: 2px;
-  font-size: 28px;
-  color: #ffffff;
-}
-
 .header-actions {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.local-badge {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.local-badge i {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  background: var(--green);
-  border-radius: 2px;
-  margin-right: 5px;
 }
 
 .primary {
@@ -261,76 +236,6 @@ h3 {
   overflow: auto;
   flex: 1;
   scrollbar-width: thin;
-}
-
-.pack-group {
-  margin-top: 20px;
-}
-
-.group-heading {
-  font-size: 12px;
-  color: var(--muted);
-  letter-spacing: normal;
-  padding: 0 12px 8px;
-  display: flex;
-  justify-content: space-between;
-}
-
-.pack-button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  margin: 3px 0;
-  text-align: left;
-  padding: 10px 11px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 2px;
-  font-size: 12px;
-}
-
-.pack-button .pack-name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pack-button .pack-count {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.pack-icon {
-  color: #939089;
-  font-size: 13px;
-}
-
-.pack-button.selected {
-  background: var(--select);
-  border-color: #8b7752;
-  color: var(--text);
-  box-shadow: none;
-}
-
-.pack-button.selected .pack-icon,.pack-button.selected .pack-count {
-  color: var(--accent);
-}
-
-.empty-category {
-  font-size: 12px;
-  color: #87847c;
-  padding: 3px 12px;
-}
-
-.aside-note {
-  font-size: 12px;
-  line-height: 1.7;
-  color: #8b8880;
-  border-top: 1px solid var(--line);
-  padding: 12px 10px 0;
-  margin-top: 14px;
 }
 
 .songs-panel {
@@ -773,26 +678,6 @@ h3 {
   margin: 10px 0 0;
 }
 
-.future-scores {
-  margin: 21px 0 10px;
-  padding: 14px 0;
-  border: 0;
-  border-radius: 2px;
-  border-top: 1px solid var(--line);
-}
-
-.future-scores h3 {
-  font-size: 12px;
-  color: #b9b7b3;
-}
-
-.future-scores p {
-  font-size: 12px;
-  color: #88847c;
-  line-height: 1.8;
-  margin-top: 7px;
-}
-
 .app-footer {
   display: flex;
   justify-content: space-between;
@@ -853,40 +738,10 @@ h3 {
   display: none!important;
 }
 
-@media(max-width:1200px) {
-  .workspace {
-    grid-template-columns: 224px minmax(320px, 1fr) 380px;
-  }
 
-  .songs-panel {
-    padding: 20px 20px 0;
-    background: var(--panel);
-  }
-
-  #details {
-    padding: 20px;
-  }
-
-  .header-actions {
-    gap: 10px;
-  }
-
-  .local-badge {
-    display: none;
-  }
-
-  .totals strong {
-    margin-left: 8px;
-    font-family: var(--font-score);
-    font-size: 18px;
-    margin: 0 5px 0 18px;
-  }
-
-}
 
 @media(max-width:950px) {
   .workspace {
-    grid-template-columns: 224px minmax(320px, 1fr) 380px;
     height: auto;
     min-height: calc(100vh - 172px);
   }
@@ -896,50 +751,24 @@ h3 {
     max-height: calc(100vh - 172px);
     position: sticky;
     top: 0;
-    background: var(--bg);
-    padding: 20px 8px 8px;
   }
 
   .songs-panel {
     height: 600px;
-    padding: 20px 20px 0;
-    background: var(--panel);
   }
 
   .details-panel {
     border-top: 1px solid var(--line);
-    background: var(--bg);
   }
 
   .library-bar {
-    padding: 8px 24px;
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
-    background: var(--bg);
-  }
-
-  .topbar {
-    padding: 16px 24px;
-    background: var(--bg);
-    border-bottom: 3px solid var(--accent);
-    gap: 16px;
-  }
-
-  .totals strong {
-    margin-left: 0;
-    margin-right: 4px;
-    font-family: var(--font-score);
-    font-size: 18px;
-    margin: 0 5px 0 18px;
   }
 
   .app-footer {
     flex-wrap: wrap;
-    font-size: 12px;
-    color: var(--muted);
-    background: var(--bg);
-    padding: 8px 20px;
   }
 
 }
@@ -957,15 +786,12 @@ h3 {
     min-height: 700px;
     display: flex;
     flex-direction: column;
-    font: 14px/1.6 var(--font-ui);
-    min-width: 0;
   }
 
   .workspace {
     height: auto;
     flex: 1;
     min-height: 0;
-    grid-template-columns: 224px minmax(320px, 1fr) 380px;
   }
 
   .topbar,.library-bar,.app-footer,.message,.scan-status {
@@ -1031,17 +857,6 @@ dialog h2 {
   margin-bottom: 15px;
 }
 
-#official-preview p {
-  font-size: 12px;
-  margin: 12px 0;
-  overflow-wrap: anywhere;
-}
-
-#official-preview .metadata {
-  grid-template-columns: 140px 1fr;
-  font-size: 13px;
-}
-
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -1049,96 +864,37 @@ dialog h2 {
   margin-top: 22px;
 }
 
-#official-error {
-  color: var(--red);
-  font-size: 12px;
-  margin-top: 14px;
-}
-
-.download-summary {
-  white-space: pre-line;
-  line-height: 1.8;
-}
-
-.independent-bests {
-  border: 0;
-  border-radius: 2px;
-  padding: 12px 0;
-  margin: 10px 0;
-}
-
-.independent-bests p {
-  margin: 5px 0;
-}
-
 /* Tablet/landscape widths below the desktop minimum must fit the viewport. */
 
-@media (max-width:719px) {
-  body {
-    min-width: 0;
-  }
 
-}
 
 @media(max-width:650px) {
-  body {
-    min-width: 0;
-    font: 14px/1.6 var(--font-ui);
-  }
-
   .workspace {
-    display: flex;
     flex-direction: column;
     min-height: 0;
-    grid-template-columns: 224px minmax(320px, 1fr) 380px;
   }
 
   .packs-panel {
     position: static;
-    max-height: 250px;
-    padding: 20px 8px 8px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--bg);
-  }
-
-  .panel-heading {
-    padding-bottom: 8px;
-    padding: 0 12px 12px;
   }
 
   .packs-panel #pack-list {
     max-height: 145px;
-    min-height: 70px;
-  }
-
-  .aside-note {
-    display: none;
   }
 
   .songs-panel {
-    height: 540px;
     min-height: 420px;
-    padding: 20px 20px 0;
-    background: var(--panel);
   }
 
   .details-panel {
     border-left: 0;
     overflow: visible;
-    background: var(--bg);
   }
 
   .topbar {
-    gap: 16px;
     flex-wrap: wrap;
-    padding: 16px 24px;
-    background: var(--bg);
-    border-bottom: 3px solid var(--accent);
-  }
-
-  .header-actions {
-    gap: 10px;
   }
 
   .header-actions a {
@@ -1155,35 +911,11 @@ dialog h2 {
   }
 
   .totals {
-    white-space: normal;
     line-height: 1.8;
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .app-footer {
-    padding: 8px 20px;
-    font-size: 12px;
-    color: var(--muted);
-    background: var(--bg);
   }
 
   .app-footer span:last-child {
     white-space: normal;
-  }
-
-  .full-path {
-    font-size: 12px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    padding: 8px 0;
-    color: var(--muted);
-  }
-
-  .search-tools select {
-    width: 100%;
-    font-size: 12px;
   }
 
 }
@@ -1266,35 +998,6 @@ dialog h2 {
 
 label[for=game-character] {
   margin-top: 14px;
-}
-
-.location-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.location-row .pack-button {
-  flex: 1;
-  min-width: 0;
-}
-
-.location-toggle {
-  background: transparent;
-  border: 0;
-  padding: 6px 4px;
-  color: var(--muted);
-  font-size: 12px;
-  width: 22px;
-}
-
-.location-toggle:hover:not(:disabled) {
-  background: transparent;
-  color: var(--text);
-}
-
-.location-packs {
-  padding-left: 20px;
 }
 
 #pack-list {

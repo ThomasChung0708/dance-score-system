@@ -250,13 +250,6 @@ function showNotification(){
   }
  }
 }
-function receiptSummary(container,record,{animate=false}={}){
- const summary=record.update_summary||{kind:'UNAVAILABLE',label:'更新證據未保存'};container.replaceChildren();container.dataset.sessionId=record.session_id;container.hidden=false;
- container.append(el('span','eyebrow','FORMAL RESULT / #'+record.record_id),el('h3','',record.title+' · '+(record.difficulty || '難度未設定')),lamp(record.lamp_status,{upgrade:animate&&!!summary.lamp&&record.lamp_status!=='FAILED',failure:animate&&!!summary.score&&record.lamp_status==='FAILED'}),scorePanel(record,{animate:animate&&!!summary.score}),updateSummary(summary,{animate}));
- if(record.comparison?.ranking_paused)container.append(el('p','note-exception-mark','跨場次基準衝突：本次不更新最佳或排名。'));
- const f=record.achievement_feedback;if(f)container.append(el('p','progress-note','提交當時 BEST EX '+(f.best_ex_score??'—')+' · 最佳燈號 '+f.best_lamp+'（與當次燈號分開）'));
- const link=el('a','page-link','查看歌曲與各難度最佳成績');const root=record.root_id||record.evidence?.song?.root_id;link.href='/?'+new URLSearchParams({song_id:record.song_id,...(root?{root_id:root}:{})});container.append(link);
-}
 function dispatchRecordUpdate(record,{broadcast=false}={}){
  const detail={
   song_id:record.song_id,
@@ -270,7 +263,7 @@ function dispatchRecordUpdate(record,{broadcast=false}={}){
  window.dispatchEvent(new CustomEvent('dance-record-update',{detail}));
 }
 function publish(record,{idempotent=false}={}){if(!idempotent)dispatchRecordUpdate(record,{broadcast:true});}
-window.DanceFX={lamp,lampStrip,chartProgress,bestPair,scorePanel,updateSummary,progressHistory,notify,receiptSummary,publish,dispatchRecordUpdate,reduced,motionControl};
+window.DanceFX={lamp,lampStrip,chartProgress,bestPair,scorePanel,updateSummary,progressHistory,notify,publish,dispatchRecordUpdate,reduced,motionControl};
 document.addEventListener('DOMContentLoaded',()=>{if(visibility)new MutationObserver(records=>{for(const r of records)for(const removed of r.removedNodes){if(removed.nodeType!==1||removed.isConnected)continue;if(removed.matches('.clear-lamp, .lamp-strip-host'))visibility.unobserve(removed);for(const l of removed.querySelectorAll('.clear-lamp, .lamp-strip-host'))visibility.unobserve(l);}}).observe(document.body,{childList:true,subtree:true});const actions=document.querySelector('[data-motion-slot]')||document.querySelector('.header-actions');if(actions&&!actions.querySelector('.motion-control'))actions.prepend(motionControl());updateMotion();});
 })();
 

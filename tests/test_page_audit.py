@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from dance_results.database import LibraryDatabase
 from dance_results.gui import create_server
@@ -162,6 +162,32 @@ class PageAuditTests(unittest.TestCase):
                 with self.subTest(removed_route=route):
                     with self.assertRaises(HTTPError) as caught:
                         urlopen(f'http://127.0.0.1:{server.server_port}{route}')
+                    self.assertEqual(caught.exception.code, 404)
+                    caught.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_removed_official_catalog_routes_return_404(self):
+        server = create_server(
+            self.path, monitor_directory=self.base / 'monitor', game_sync=False,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for route in ('/api/official/preview', '/api/official/import'):
+                request = Request(
+                    f'http://127.0.0.1:{server.server_port}{route}',
+                    data=b'{}',
+                    headers={
+                        'Content-Type': 'application/json',
+                        'X-Dance-Token': server.session_token,
+                    },
+                )
+                with self.subTest(route=route):
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(request)
                     self.assertEqual(caught.exception.code, 404)
                     caught.exception.close()
         finally:
