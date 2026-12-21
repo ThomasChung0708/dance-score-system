@@ -1,7 +1,7 @@
 /* Shared clear lamps and achievement presentation. No score decisions. */
 (()=>{'use strict';
 const states=new Set(['UNPLAYED','FAILED','CLEAR','AC','ACP','PENDING']);
-const el=(tag,cls,text)=>{const n=document.createElement(tag);n.className=cls||'';if(text!==undefined)n.textContent=text;return n;};
+const el=DanceCommon.element;
 let manualReduce=false;
 try{manualReduce=localStorage.getItem('dance-motion')==='reduce';}catch(_e){}
 const media=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -54,7 +54,7 @@ function lamp(status,{compact=false,upgrade=false,failure=false}={}){
  return n;
 }
 function when(record){if(!record?.played_at_source)return '時間未確認';const d=new Date(record.played_at);return Number.isNaN(d.valueOf())?'時間未確認':d.toLocaleString();}
-function recordLink(record,songId,difficulty){const a=el('a','record-link','#'+record.record_id);a.href='/history?'+new URLSearchParams({record_id:record.record_id,...(songId?{song_id:songId}:{}),...(difficulty?{difficulty}: {})});a.setAttribute('aria-label','查看 Record #'+record.record_id+' 原始結算截圖');return a;}
+function recordLink(record,songId,difficulty){const a=el('a','record-link','#'+record.record_id);a.href='/history?'+new URLSearchParams({record_id:record.record_id,...(songId?{song_id:songId}:{}),...(difficulty?{difficulty}: {})});a.setAttribute('aria-label','查看 Record #'+record.record_id+' 成績紀錄');return a;}
 function scorePanel(record,{animate=false}={}){
  const status=record.score_status||{ex_score:record.ex_score,max_score:record.max_status==='confirmed'?record.max_score:null,display:record.display,max_verified:record.max_status==='confirmed'};
  const n=el('div','score-status'),line=el('div','score-line');line.append(el('span','score-prefix','EX'),el('strong','score-number'+(animate?' score-refresh':''),status.ex_score??'—'));
@@ -105,7 +105,7 @@ function progressHistory({songId,difficulty='HARD'}={}){
  const list=el('ol','growth-timeline'),count=el('p','growth-count'),pager=el('div','growth-pager'),prev=el('button','','上一頁履歷'),next=el('button','','下一頁履歷');prev.type=next.type='button';pager.append(prev,next);controls.append(chart,sort);section.append(controls,count,list,pager);
  let offset=0,request=null,generation=0;
  async function load(){if(!section.isConnected)return;if(request)request.abort();request=new AbortController();const g=++generation;prev.disabled=next.disabled=true;list.setAttribute('aria-busy','true');
-  try{const args=new URLSearchParams({song_id:songId,difficulty:chart.value,order:sort.value,offset,limit:20}),r=await fetch('/api/progress-history?'+args,{headers:{'X-Dance-Token':document.querySelector('meta[name="dance-token"]').content},signal:request.signal}),data=await r.json();if(!r.ok)throw new Error(data.error||'履歷讀取失敗');if(g!==generation||!section.isConnected)return;
+  try{const args=new URLSearchParams({song_id:songId,difficulty:chart.value,order:sort.value,offset,limit:20}),data=await DanceCommon.api('/api/progress-history?'+args,undefined,request.signal);if(g!==generation||!section.isConnected)return;
    list.replaceChildren();count.textContent=data.total?'第 '+(offset+1)+'–'+(offset+data.records.length)+' / '+data.total+' 次遊玩':'尚無正式遊玩紀錄';
    for(const record of data.records){const entry=el('li','growth-entry'+(['NO_UPDATE','UNAVAILABLE'].includes(record.update_summary.kind)?' growth-quiet':''));entry.dataset.recordId=record.record_id;entry.dataset.updateKind=record.update_summary.kind;
     const top=el('div','growth-top');top.append(el('time','',record.played_at_verified===false?'時間未確認':when(record)),recordLink(record,songId,record.difficulty));entry.append(top,scorePanel(record),lamp(record.lamp_status,{compact:true}),updateSummary(record.update_summary));list.append(entry);
@@ -250,13 +250,6 @@ function showNotification(){
   }
  }
 }
-function receiptSummary(container,record,{animate=false}={}){
- const summary=record.update_summary||{kind:'UNAVAILABLE',label:'更新證據未保存'};container.replaceChildren();container.dataset.sessionId=record.session_id;container.hidden=false;
- container.append(el('span','eyebrow','FORMAL RESULT / #'+record.record_id),el('h3','',record.title+' · '+(record.difficulty || '難度未設定')),lamp(record.lamp_status,{upgrade:animate&&!!summary.lamp&&record.lamp_status!=='FAILED',failure:animate&&!!summary.score&&record.lamp_status==='FAILED'}),scorePanel(record,{animate:animate&&!!summary.score}),updateSummary(summary,{animate}));
- if(record.comparison?.ranking_paused)container.append(el('p','note-exception-mark','跨場次基準衝突：本次不更新最佳或排名。'));
- const f=record.achievement_feedback;if(f)container.append(el('p','progress-note','提交當時 BEST EX '+(f.best_ex_score??'—')+' · 最佳燈號 '+f.best_lamp+'（與當次燈號分開）'));
- const link=el('a','page-link','查看歌曲與各難度最佳成績');const root=record.root_id||record.evidence?.song?.root_id;link.href='/?'+new URLSearchParams({song_id:record.song_id,...(root?{root_id:root}:{})});container.append(link);
-}
 function dispatchRecordUpdate(record,{broadcast=false}={}){
  const detail={
   song_id:record.song_id,
@@ -270,17 +263,16 @@ function dispatchRecordUpdate(record,{broadcast=false}={}){
  window.dispatchEvent(new CustomEvent('dance-record-update',{detail}));
 }
 function publish(record,{idempotent=false}={}){if(!idempotent)dispatchRecordUpdate(record,{broadcast:true});}
-window.DanceFX={lamp,lampStrip,chartProgress,bestPair,scorePanel,updateSummary,progressHistory,notify,receiptSummary,publish,dispatchRecordUpdate,reduced,motionControl};
+window.DanceFX={lamp,lampStrip,chartProgress,bestPair,scorePanel,updateSummary,progressHistory,notify,publish,dispatchRecordUpdate,reduced,motionControl};
 document.addEventListener('DOMContentLoaded',()=>{if(visibility)new MutationObserver(records=>{for(const r of records)for(const removed of r.removedNodes){if(removed.nodeType!==1||removed.isConnected)continue;if(removed.matches('.clear-lamp, .lamp-strip-host'))visibility.unobserve(removed);for(const l of removed.querySelectorAll('.clear-lamp, .lamp-strip-host'))visibility.unobserve(l);}}).observe(document.body,{childList:true,subtree:true});const actions=document.querySelector('[data-motion-slot]')||document.querySelector('.header-actions');if(actions&&!actions.querySelector('.motion-control'))actions.prepend(motionControl());updateMotion();});
 })();
 
 // Both automatic import paths publish receipts only after the transaction commits.
 (() => {
- const token = document.querySelector('meta[name="dance-token"]')?.content;
- if (!token) return;
+ const token = DanceCommon.token;
  const delivered = new Set();
  let polling = false, initialized = false;
- let pollDelay = 2000;
+ let pollDelay = 2000, timer = null;
  async function poll() {
   if (polling) return;
   polling = true;
@@ -311,8 +303,13 @@ document.addEventListener('DOMContentLoaded',()=>{if(visibility)new MutationObse
    // The existing polling loop retries a transient connection failure.
   } finally {
    polling = false;
-   setTimeout(poll, pollDelay);
+   // A hidden tab stops polling; visibilitychange resumes it.
+   if (document.visibilityState !== 'hidden') timer = setTimeout(poll, pollDelay);
   }
  }
+ document.addEventListener('visibilitychange', () => {
+  clearTimeout(timer);
+  if (document.visibilityState !== 'hidden') poll();
+ });
  poll();
 })();

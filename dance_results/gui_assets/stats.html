@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/history.css">
   <link rel="stylesheet" href="/lamps.css">
   <link rel="stylesheet" href="/stats.css">
+  <script src="/common.js" defer></script>
   <script src="/lamps.js" defer></script>
   <script src="/stats.js" defer></script>
 </head>
@@ -67,9 +68,9 @@
         <p class="history-note">以譜面最佳燈號統計；通關率為 CLEAR 以上譜面佔已遊玩譜面比例。</p>
       </div>
       <div class="stats-filter-group" role="group" aria-label="來源篩選">
-        <button type="button" class="stats-filter-btn selected" data-source-filter="all">全部</button>
-        <button type="button" class="stats-filter-btn" data-source-filter="official">官方歌曲</button>
-        <button type="button" class="stats-filter-btn" data-source-filter="custom">自製歌曲</button>
+        <button type="button" class="stats-filter-btn selected" data-source-filter="all" aria-pressed="true">全部</button>
+        <button type="button" class="stats-filter-btn" data-source-filter="official" aria-pressed="false">官方歌曲</button>
+        <button type="button" class="stats-filter-btn" data-source-filter="custom" aria-pressed="false">自製歌曲</button>
       </div>
     </div>
     <p class="history-scroll-hint">左右捲動可查看完整分佈</p>

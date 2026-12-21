@@ -32,6 +32,7 @@ PAGES = {
 }
 
 STATIC_ASSETS = {
+    '/common.js': ('common.js', 'text/javascript; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     '/history.js': ('history.js', 'text/javascript; charset=utf-8'),
     '/history.css': ('history.css', 'text/css; charset=utf-8'),
@@ -282,8 +283,7 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                     length = int(self.headers.get('Content-Length', '0'))
                 except ValueError:
                     raise LibraryError('資料長度不正確。')
-                maximum = 8 * 1024 * 1024 if route in ('/api/official/preview', '/api/official/import') else 32768
-                if not 0 < length <= maximum:
+                if not 0 < length <= 32768:
                     raise LibraryError('資料長度不正確。')
                 self.connection.settimeout(15)
                 try:
@@ -311,10 +311,6 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                     result = service.save_difficulty(body)
                 elif route == '/api/scan':
                     result = service.start_scan(body.get('root_id'))
-                elif route == '/api/official/preview':
-                    result = service.official_catalog(body)
-                elif route == '/api/official/import':
-                    result = service.official_catalog(body, apply=True)
                 else:
                     raise LibraryError('找不到此功能。', 404)
                 self._response(200, result)

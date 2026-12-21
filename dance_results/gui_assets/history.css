@@ -29,10 +29,6 @@
   font-weight: 700;
 }
 
-.sheet-emblem {
-  display: none;
-}
-
 .history-note {
   color: var(--muted);
   font-size: 12px;
@@ -223,11 +219,11 @@
   margin-top: 5px;
 }
 
-.difficulty-EASY {
+.difficulty-easy {
   color: #9bd4b5;
 }
 
-.difficulty-NORMAL {
+.difficulty-normal {
   color: #e5bf73;
 }
 

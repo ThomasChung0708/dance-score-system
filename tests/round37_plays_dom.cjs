@@ -15,6 +15,14 @@ async function main() {
         [['歌曲庫', '/'], ['歷史成績', '/history'], ['遊玩次數', '/plays'], ['個人統計', '/stats']]);
       assert.equal(await page.locator('a[aria-current="page"]').getAttribute('href'), route);
     }
+    await page.goto(base + '/stats');
+    const filters = page.locator('.stats-filter-btn');
+    assert.deepEqual(await filters.evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-pressed'))),
+      ['true', 'false', 'false']);
+    await filters.nth(1).click();
+    assert.deepEqual(await filters.evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-pressed'))),
+      ['false', 'true', 'false']);
+    await page.goto(base + '/plays');
     await page.waitForSelector('.plays-row');
     assert.equal(await page.title(), '熱舞 Online · 遊玩次數');
     assert.equal(await page.locator('h1').textContent(), '遊玩次數');

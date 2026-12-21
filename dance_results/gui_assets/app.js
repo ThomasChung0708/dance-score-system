@@ -1,18 +1,12 @@
 'use strict';
-const $=id=>document.getElementById(id);
-const sessionToken=document.querySelector('meta[name="dance-token"]').content;
+const {$,element:node,api}=DanceCommon;
 const state={rootId:null,scanRootId:null,locationId:null,packId:null,category:'all',label:'全部歌曲',query:'',lamp:'',order:'asc',offset:0,total:0,limit:60,selectedId:null,song:null,packs:null,scanning:false,importing:false,canScan:false};
 let listRequest=null,detailRequest=null,searchTimer=null,scanTimer=null;
 let progressRefreshing=false,lastProgressRefresh=0,databasePath='';
-let pendingProgressUpdate = null, progressRefreshTimer = null;
+let pendingProgressUpdate = null, progressRefreshTimer = null, progressQueued = false;
 const EMPTY_LIBRARY='歌曲庫目前是空的：遊戲資料夾設定好之後，官方歌與外部歌會自動匯入。';
-function node(tag,className,text){const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e;}
 function text(value){return value===null||value===undefined||value===''?'未設定':String(value);}
 function message(value,type=''){const e=$('message');e.textContent=value;e.className='message '+type;e.hidden=!value;}
-async function api(path,body,signal){
-  const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'X-Dance-Token':sessionToken,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal});
-  const result=await response.json();if(!response.ok)throw new Error(result.error||'操作失敗，請重新載入。');return result;
-}
 function reportError(error){if(error.name!=='AbortError')message(error.message||'無法連接本機服務，請確認啟動視窗仍開啟。','error');}
 function dirty(){return [...document.querySelectorAll('.difficulty-card')].some(f=>f.dataset.dirty==='true');}
 function mayLeave(){return !dirty()||window.confirm('尚有未儲存的難度資料。要放棄這些變更嗎？');}
@@ -268,16 +262,23 @@ async function reloadLibrary(){
   await Promise.all([loadPacks(),loadSongs()]);
 }
 document.addEventListener('game-catalog-updated',()=>{if(!state.scanning&&!state.importing)reloadLibrary().catch(reportError);});
-document.addEventListener('game-results-imported',()=>refreshProgress());
 
-async function refreshProgress(update) {
-  if (update?.database && databasePath && update.database !== databasePath) return;
-  if (!state.packs) {
-    if (update) pendingProgressUpdate = update;
-    return;
-  }
+// One storage poll dispatches each record of a sync batch in the same task; refresh once for all.
+function queueProgressRefresh(update) {
+  if (update.database && databasePath && update.database !== databasePath) return;
+  if (!pendingProgressUpdate || update.song_id === state.selectedId) pendingProgressUpdate = update;
+  if (progressQueued) return;
+  progressQueued = true;
+  queueMicrotask(() => {
+    progressQueued = false;
+    refreshProgress();
+  });
+}
+
+async function refreshProgress() {
+  if (!state.packs) return;
   if (progressRefreshing || state.scanning || state.importing) {
-    pendingProgressUpdate = update || pendingProgressUpdate || {};
+    pendingProgressUpdate = pendingProgressUpdate || {};
     if (!progressRefreshing) {
       clearTimeout(progressRefreshTimer);
       progressRefreshTimer = setTimeout(() => refreshProgress(), 500);
@@ -285,7 +286,7 @@ async function refreshProgress(update) {
     return;
   }
   clearTimeout(progressRefreshTimer);
-  update = update || pendingProgressUpdate;
+  const update = pendingProgressUpdate;
   pendingProgressUpdate = null;
   progressRefreshing = true;
   try {
@@ -330,8 +331,8 @@ async function refreshProgress(update) {
     }
   }
 }
-window.addEventListener('storage',e=>{if(e.key==='dance-record-update'&&e.newValue){try{refreshProgress(JSON.parse(e.newValue));}catch(_e){}}});
-window.addEventListener('dance-record-update',e=>refreshProgress(e.detail));
+window.addEventListener('storage',e=>{if(e.key==='dance-record-update'&&e.newValue){try{queueProgressRefresh(JSON.parse(e.newValue));}catch(_e){}}});
+window.addEventListener('dance-record-update',e=>queueProgressRefresh(e.detail||{}));
 window.addEventListener('focus',()=>{if(Date.now()-lastProgressRefresh>15000)refreshProgress();});
 
 async function loadRecent(){
