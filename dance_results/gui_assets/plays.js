@@ -1,14 +1,7 @@
 'use strict';
 (() => {
-  const $ = id => document.getElementById(id);
-  const token = document.querySelector('meta[name="dance-token"]').content;
+  const {$, element, api, localTime} = DanceCommon;
   let version = 0;
-  function element(tag, className, value) {
-    const node = document.createElement(tag);
-    node.className = className || '';
-    if (value !== undefined) node.textContent = value;
-    return node;
-  }
   function row(song) {
     const tr = element('tr', 'record-row plays-row');
     if (song.song_id) tr.dataset.songId = song.song_id;
@@ -29,9 +22,7 @@
     cell('總遊玩次數', 'plays-total', song.play_count);
     cell('最佳燈號', 'record-clear').append(DanceFX.lamp(song.best_lamp, {compact: true}));
     cell('BEST EX', 'plays-ex', song.best_ex_score ?? '—');
-    const date = new Date(song.last_played_at);
-    const time = element('time', '', song.last_played_at && !Number.isNaN(date.valueOf()) ?
-      date.toLocaleString(undefined, {timeZoneName: 'short'}) : '時間未知');
+    const time = element('time', '', localTime(song.last_played_at));
     if (song.last_played_at) time.dateTime = song.last_played_at;
     cell('最後遊玩', 'record-date').append(time);
     DanceFX.lampStrip(tr, song.best_lamp);
@@ -44,9 +35,7 @@
     const current = ++version;
     $('plays-rows').setAttribute('aria-busy', 'true');
     try {
-      const response = await fetch('/api/plays/top?limit=30', {headers: {'X-Dance-Token': token}});
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '讀取失敗，請重新整理。');
+      const data = await api('/api/plays/top?limit=30');
       if (current !== version) return;
       $('plays-message').hidden = true;
       $('plays-count').textContent = '共 '+data.total+' 首已遊玩歌曲 · 顯示 '+data.songs.length+' 首';

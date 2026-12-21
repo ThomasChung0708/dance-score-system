@@ -1,26 +1,12 @@
 'use strict';
 // Game folder mode: results.jsonl + song lists straight from the game (no OCR).
 (() => {
-  const $ = (id) => document.getElementById(id);
-  const token = document.querySelector('meta[name="dance-token"]').content;
+  const {$, element, api, downloadExport} = DanceCommon;
   const button = $('game-button');
   const dialog = $('game-dialog');
   const bar = $('game-status');
   let lastImported = null;
   let lastCatalog;
-
-  async function api(path, body) {
-    const options = {headers: {'X-Dance-Token': token}};
-    if (body !== undefined) {
-      options.method = 'POST';
-      options.headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(body);
-    }
-    const response = await fetch(path, options);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || '操作失敗');
-    return data;
-  }
 
   function time(value) {
     if (!value) return '—';
@@ -47,10 +33,8 @@
     if (!detail) return;
     detail.replaceChildren();
     const add = (label, value) => {
-      const row = document.createElement('p');
-      const strong = document.createElement('strong');
-      strong.textContent = label + '：';
-      row.append(strong, document.createTextNode(value));
+      const row = element('p');
+      row.append(element('strong', '', label + '：'), value);
       detail.append(row);
     };
     if (status.catalog) {
@@ -71,16 +55,14 @@
     if (!select || select.matches(':focus')) return;
     select.replaceChildren();
     if (!status.characters.length) {
-      const option = document.createElement('option');
-      option.textContent = status.game_dir ? '這個遊戲還沒有角色' : '先儲存遊戲資料夾';
+      const option = element('option', '', status.game_dir ? '這個遊戲還沒有角色' : '先儲存遊戲資料夾');
       select.append(option);
       select.disabled = true;
       return;
     }
     status.characters.forEach((c) => {
-      const option = document.createElement('option');
+      const option = element('option', '', c.label + (c.has_results ? '' : ' · 還沒有成績紀錄'));
       option.value = c.key;
-      option.textContent = c.label + (c.has_results ? '' : ' · 還沒有成績紀錄');
       option.selected = c.selected;
       select.append(option);
     });
@@ -209,40 +191,14 @@
     }
   }
 
-  async function downloadExport(path, filename, trigger) {
-    const label = trigger.textContent;
+  async function download(path, filename, trigger) {
     showError('');
-    trigger.disabled = true;
-    trigger.textContent = '準備中…';
     try {
-      const response = await fetch(path, {headers: {'X-Dance-Token': token}});
-      if (!response.ok) {
-        let message = '下載失敗';
-        try {
-          const data = await response.json();
-          if (data && data.error) message = data.error;
-        } catch (_error) {}
-        throw new Error(message);
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      const box = $('game-result');
-      if (box) {
-        box.textContent = '已開始下載 ' + filename;
-        box.hidden = false;
-      }
+      await downloadExport(path, filename, trigger);
+      $('game-result').textContent = '已開始下載 ' + filename;
+      $('game-result').hidden = false;
     } catch (error) {
       showError(error.message);
-    } finally {
-      trigger.disabled = false;
-      trigger.textContent = label;
     }
   }
 
@@ -280,19 +236,19 @@
     const exportCsv = $('game-export-csv');
     if (exportCsv) {
       exportCsv.addEventListener('click', () => {
-        downloadExport('/api/export/scores.csv', 'dance-scores.csv', exportCsv);
+        download('/api/export/scores.csv', 'dance-scores.csv', exportCsv);
       });
     }
     const exportJson = $('game-export-json');
     if (exportJson) {
       exportJson.addEventListener('click', () => {
-        downloadExport('/api/export/scores.json', 'dance-scores.json', exportJson);
+        download('/api/export/scores.json', 'dance-scores.json', exportJson);
       });
     }
     const exportBackup = $('game-export-backup');
     if (exportBackup) {
       exportBackup.addEventListener('click', () => {
-        downloadExport('/api/export/backup.sqlite3', 'dance-library-backup.sqlite3', exportBackup);
+        download('/api/export/backup.sqlite3', 'dance-library-backup.sqlite3', exportBackup);
       });
     }
   }

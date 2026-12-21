@@ -1,10 +1,7 @@
 'use strict';
-const $=id=>document.getElementById(id),token=document.querySelector('meta[name="dance-token"]').content;
+const {$,element,api,localTime,token}=DanceCommon;
 let offset=0,imageUrl=null,loadVersion=0,detailVersion=0;
-const element=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=value;return n;};
-function localTime(v){if(!v)return '時間未知';const d=new Date(v);return Number.isNaN(d.valueOf())?'時間未知':d.toLocaleString(undefined,{timeZoneName:'short'});}
 function text(v){return v===null||v===undefined?'未確認':String(v);}
-async function api(path){const response=await fetch('/api/history'+path,{headers:{'X-Dance-Token':token}}),data=await response.json();if(!response.ok)throw new Error(data.error||'讀取失敗');return data;}
 function message(value){$('history-message').hidden=!value;$('history-message').textContent=value;}
 const songInput = $('history-song'), songIdInput = $('history-song-id');
 const songOptions = $('history-song-options');
@@ -51,7 +48,7 @@ async function searchSongs() {
  const version = ++songSearchVersion;
  if (!query.trim() || songIdInput.value) return;
  try {
-  const data = await api('/song-search?' + new URLSearchParams({q: query, limit: 20}));
+  const data = await api('/api/history/song-search?' + new URLSearchParams({q: query, limit: 20}));
   if (version !== songSearchVersion) return;
   songSuggestions = data.songs;
   activeSong = -1;
@@ -171,7 +168,7 @@ async function load(){
   args.set('title', unboundTitle);
   if (unboundArtist !== null) args.set('artist', unboundArtist);
  }
- const data=await api('?'+args);if(version!==loadVersion)return;
+ const data=await api('/api/history?'+args);if(version!==loadVersion)return;
  $('history-play-count').hidden = data.play_count === null;
  $('history-play-count').textContent = data.play_count === null ? '' : '這首歌共遊玩 '+data.play_count+' 次（全部難度）';
  $('history-count').textContent='共 '+data.total+' 筆成績 · 本頁 '+data.records.length+' 筆';$('history-prev').disabled=offset===0;$('history-next').disabled=offset+60>=data.total;$('history-rows').replaceChildren(...data.records.map(row));
@@ -180,7 +177,7 @@ async function load(){
  }catch(e){if(version===loadVersion)message(e.message);}
 }
 async function detail(id){
- const version=++detailVersion;try{const r=await api('/detail?record_id='+id);if(version!==detailVersion)return;
+ const version=++detailVersion;try{const r=await api('/api/history/detail?record_id='+id);if(version!==detailVersion)return;
  $('history-detail').hidden=false;$('history-detail-title').textContent=r.title+' · '+(r.difficulty || '難度未設定')+' / Record #'+r.record_id;$('history-detail-score').replaceChildren(DanceFX.lamp(r.lamp_status),DanceFX.scorePanel(r),DanceFX.updateSummary(r.update_summary));$('history-metadata').replaceChildren();
  for(const [label,value]of [['Song ID',r.song_id],['Pack',r.source_type==='official'?'Official / K':r.pack_name],['SongFolder',r.relative_folder],['難度',r.difficulty],['歌曲 LV',r.game_level],['本人暱稱',r.player_name],['遊玩模式',r.play_mode],['完成狀態',r.completion_status],['Perfect / Cool / Bad / Miss',[r.perfect,r.cool,r.bad,r.miss].map(text).join(' / ')],['最高連擊',r.max_combo],['原始總積分',r.game_score],['成績評級',r.grade],['原存 EX / MAX',r.ex_score+' / '+text(r.max_score)],['原存差值 / 百分比',text(r.max_difference)+' / '+text(r.percentage)],['MAX 計分制度',r.max_label],['跨場次比較',r.comparison?.ranking_paused?'基準衝突，比較暫停':'無已知衝突／舊紀錄'],['MAX 驗證狀態',r.max_status==='confirmed'?'已驗證當次基礎':r.max_status==='legacy_basis_unreviewed'?'歷史原值保留，基礎待稽核':'未知'],['catalog_total_notes',r.catalog_total_notes],['judged_total',r.judged_total],['max_basis_notes',r.max_basis_notes],['燈號依據',r.lamp_verification?.source==='system_result_judgments'?'本系統結算判定':'歷史／遊戲證據'],['Session',r.session_id],['Review',r.review_id],['遊玩時間',localTime(r.played_at_verified===false?null:r.played_at)],['時間來源',r.played_at_source],['確認時間',localTime(r.confirmed_at)],['確認方法',r.confirmation_method],['更新證據來源',r.update_summary.source]]){$('history-metadata').append(element('dt','',label),element('dd','',text(value)));}
  $('history-evidence').textContent=JSON.stringify(r.evidence,null,2);$('history-image').hidden=true;$('history-image-error').textContent='';if(imageUrl){URL.revokeObjectURL(imageUrl);imageUrl=null;}
@@ -238,7 +235,7 @@ const selectedSong = new URLSearchParams(location.search).get('song_id');
 if (selectedSong && /^[1-9]\d*$/.test(selectedSong)) {
  songIdInput.value = selectedSong;
  songInput.value = 'Song #' + selectedSong;
- api('/song-search?' + new URLSearchParams({song_id: selectedSong})).then(data => {
+ api('/api/history/song-search?' + new URLSearchParams({song_id: selectedSong})).then(data => {
   if (songIdInput.value === selectedSong) {
    songInput.value = data.songs[0].title;
   }

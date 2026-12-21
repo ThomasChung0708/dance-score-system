@@ -32,6 +32,7 @@ PAGES = {
 }
 
 STATIC_ASSETS = {
+    '/common.js': ('common.js', 'text/javascript; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     '/history.js': ('history.js', 'text/javascript; charset=utf-8'),
     '/history.css': ('history.css', 'text/css; charset=utf-8'),

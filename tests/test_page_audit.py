@@ -34,6 +34,7 @@ HTML_ROUTES = {
 }
 
 STATIC_ASSET_ROUTES = {
+    '/common.js': 'text/javascript; charset=utf-8',
     '/app.js': 'text/javascript; charset=utf-8',
     '/style.css': 'text/css; charset=utf-8',
     '/lamps.js': 'text/javascript; charset=utf-8',
@@ -122,7 +123,7 @@ class PageAuditTests(unittest.TestCase):
         try:
             routes = {**HTML_ROUTES, **STATIC_ASSET_ROUTES}
             self.assertEqual(len(HTML_ROUTES), 4)
-            self.assertEqual(len(STATIC_ASSET_ROUTES), 10)
+            self.assertEqual(len(STATIC_ASSET_ROUTES), 11)
             for route, content_type in routes.items():
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'

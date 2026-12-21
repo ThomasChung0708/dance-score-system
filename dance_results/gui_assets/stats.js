@@ -1,7 +1,6 @@
 'use strict';
 (() => {
-  const $ = (id) => document.getElementById(id);
-  const token = document.querySelector('meta[name="dance-token"]').content;
+  const {$, element, api, downloadExport} = DanceCommon;
   const LAMPS = ['ACP', 'AC', 'CLEAR', 'FAILED', 'UNPLAYED'];
   const SOURCE_LABELS = {
     official: '官方歌曲 (Official)',
@@ -11,13 +10,6 @@
   let version = 0;
   let currentStats = null;
   let sourceFilter = 'all';
-
-  function element(tag, className, value) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (value !== undefined) node.textContent = String(value);
-    return node;
-  }
 
   function formatRate(rate) {
     return rate === null || rate === undefined ? '—' : rate.toFixed(1) + '%';
@@ -183,9 +175,7 @@
   async function load() {
     const current = ++version;
     try {
-      const response = await fetch('/api/stats', {headers: {'X-Dance-Token': token}});
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '讀取統計失敗');
+      const data = await api('/api/stats');
       if (current !== version) return;
       currentStats = data;
       setError('');
@@ -204,38 +194,14 @@
     }
   }
 
-  async function downloadExport(path, filename, button) {
-    const status = $('stats-export-status');
-    const original = button.textContent;
-    button.disabled = true;
-    button.textContent = '準備中…';
+  async function download(path, filename, button) {
     setError('');
     try {
-      const response = await fetch(path, {headers: {'X-Dance-Token': token}});
-      if (!response.ok) {
-        let message = '下載失敗';
-        try {
-          const payload = await response.json();
-          if (payload && payload.error) message = payload.error;
-        } catch (_error) {}
-        throw new Error(message);
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      status.textContent = '已開始下載 ' + filename;
-      status.hidden = false;
+      await downloadExport(path, filename, button);
+      $('stats-export-status').textContent = '已開始下載 ' + filename;
+      $('stats-export-status').hidden = false;
     } catch (error) {
       setError(error.message);
-    } finally {
-      button.disabled = false;
-      button.textContent = original;
     }
   }
 
@@ -251,13 +217,13 @@
 
   $('stats-refresh').addEventListener('click', load);
   $('stats-export-csv').addEventListener('click', (event) => {
-    downloadExport('/api/export/scores.csv', 'dance-scores.csv', event.currentTarget);
+    download('/api/export/scores.csv', 'dance-scores.csv', event.currentTarget);
   });
   $('stats-export-json').addEventListener('click', (event) => {
-    downloadExport('/api/export/scores.json', 'dance-scores.json', event.currentTarget);
+    download('/api/export/scores.json', 'dance-scores.json', event.currentTarget);
   });
   $('stats-export-backup').addEventListener('click', (event) => {
-    downloadExport('/api/export/backup.sqlite3', 'dance-library-backup.sqlite3', event.currentTarget);
+    download('/api/export/backup.sqlite3', 'dance-library-backup.sqlite3', event.currentTarget);
   });
 
   window.addEventListener('dance-record-update', load);

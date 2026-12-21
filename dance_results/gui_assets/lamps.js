@@ -1,7 +1,7 @@
 /* Shared clear lamps and achievement presentation. No score decisions. */
 (()=>{'use strict';
 const states=new Set(['UNPLAYED','FAILED','CLEAR','AC','ACP','PENDING']);
-const el=(tag,cls,text)=>{const n=document.createElement(tag);n.className=cls||'';if(text!==undefined)n.textContent=text;return n;};
+const el=DanceCommon.element;
 let manualReduce=false;
 try{manualReduce=localStorage.getItem('dance-motion')==='reduce';}catch(_e){}
 const media=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -105,7 +105,7 @@ function progressHistory({songId,difficulty='HARD'}={}){
  const list=el('ol','growth-timeline'),count=el('p','growth-count'),pager=el('div','growth-pager'),prev=el('button','','上一頁履歷'),next=el('button','','下一頁履歷');prev.type=next.type='button';pager.append(prev,next);controls.append(chart,sort);section.append(controls,count,list,pager);
  let offset=0,request=null,generation=0;
  async function load(){if(!section.isConnected)return;if(request)request.abort();request=new AbortController();const g=++generation;prev.disabled=next.disabled=true;list.setAttribute('aria-busy','true');
-  try{const args=new URLSearchParams({song_id:songId,difficulty:chart.value,order:sort.value,offset,limit:20}),r=await fetch('/api/progress-history?'+args,{headers:{'X-Dance-Token':document.querySelector('meta[name="dance-token"]').content},signal:request.signal}),data=await r.json();if(!r.ok)throw new Error(data.error||'履歷讀取失敗');if(g!==generation||!section.isConnected)return;
+  try{const args=new URLSearchParams({song_id:songId,difficulty:chart.value,order:sort.value,offset,limit:20}),data=await DanceCommon.api('/api/progress-history?'+args,undefined,request.signal);if(g!==generation||!section.isConnected)return;
    list.replaceChildren();count.textContent=data.total?'第 '+(offset+1)+'–'+(offset+data.records.length)+' / '+data.total+' 次遊玩':'尚無正式遊玩紀錄';
    for(const record of data.records){const entry=el('li','growth-entry'+(['NO_UPDATE','UNAVAILABLE'].includes(record.update_summary.kind)?' growth-quiet':''));entry.dataset.recordId=record.record_id;entry.dataset.updateKind=record.update_summary.kind;
     const top=el('div','growth-top');top.append(el('time','',record.played_at_verified===false?'時間未確認':when(record)),recordLink(record,songId,record.difficulty));entry.append(top,scorePanel(record),lamp(record.lamp_status,{compact:true}),updateSummary(record.update_summary));list.append(entry);
@@ -269,8 +269,7 @@ document.addEventListener('DOMContentLoaded',()=>{if(visibility)new MutationObse
 
 // Both automatic import paths publish receipts only after the transaction commits.
 (() => {
- const token = document.querySelector('meta[name="dance-token"]')?.content;
- if (!token) return;
+ const token = DanceCommon.token;
  const delivered = new Set();
  let polling = false, initialized = false;
  let pollDelay = 2000;
