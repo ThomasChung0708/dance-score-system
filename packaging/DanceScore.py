@@ -6,13 +6,18 @@ exe (dance_results/app_paths.py).
 """
 from __future__ import annotations
 
+import argparse
 import ctypes
 from datetime import datetime, timezone
 import sys
 import traceback
 
-from dance_results.app_paths import data_dir, frozen
+from pathlib import Path
+import sqlite3
+
+from dance_results.app_paths import data_dir, default_database, frozen
 from dance_results.gui import main
+from dance_results.sqlite_safety import compact_database, restore_backup
 
 
 def configure_utf8_stdio() -> None:
@@ -61,8 +66,39 @@ def _pause_before_exit() -> None:
         pass
 
 
+def _maintenance(argv) -> int | None:
+    """Run --compact or --restore instead of the GUI; None when neither was given."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--database', type=Path, default=default_database())
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--compact', action='store_true')
+    action.add_argument('--restore', type=Path)
+    args, _ = parser.parse_known_args(argv)
+    if not args.compact and args.restore is None:
+        return None
+    try:
+        if args.compact:
+            backup = compact_database(args.database)
+            if backup is None:
+                print('資料庫已是精簡狀態，未做任何變更。', flush=True)
+            else:
+                print('資料庫壓縮完成，壓縮前備份：' + backup, flush=True)
+        else:
+            previous = restore_backup(args.restore, args.database)
+            print('已從備份還原資料庫：' + str(args.database), flush=True)
+            if previous:
+                print('還原前的資料庫備份：' + previous, flush=True)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(('壓縮' if args.compact else '還原') + '失敗：' + str(error), flush=True)
+        return 2
+    return 0
+
+
 def run(argv=None) -> int:
     configure_utf8_stdio()
+    maintenance = _maintenance(sys.argv[1:] if argv is None else argv)
+    if maintenance is not None:
+        return maintenance
     exit_code = 0
     failure_detail: str | None = None
     try:
