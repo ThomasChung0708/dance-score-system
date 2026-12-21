@@ -31,6 +31,7 @@ HTML_ROUTES = {
     '/history': 'text/html; charset=utf-8',
     '/plays': 'text/html; charset=utf-8',
     '/stats': 'text/html; charset=utf-8',
+    '/maintenance': 'text/html; charset=utf-8',
 }
 
 STATIC_ASSET_ROUTES = {
@@ -45,6 +46,7 @@ STATIC_ASSET_ROUTES = {
     '/plays.js': 'text/javascript; charset=utf-8',
     '/stats.js': 'text/javascript; charset=utf-8',
     '/stats.css': 'text/css; charset=utf-8',
+    '/maintenance.js': 'text/javascript; charset=utf-8',
 }
 
 
@@ -122,8 +124,8 @@ class PageAuditTests(unittest.TestCase):
         thread.start()
         try:
             routes = {**HTML_ROUTES, **STATIC_ASSET_ROUTES}
-            self.assertEqual(len(HTML_ROUTES), 4)
-            self.assertEqual(len(STATIC_ASSET_ROUTES), 11)
+            self.assertEqual(len(HTML_ROUTES), 5)
+            self.assertEqual(len(STATIC_ASSET_ROUTES), 12)
             for route, content_type in routes.items():
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'

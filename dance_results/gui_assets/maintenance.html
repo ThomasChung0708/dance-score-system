@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dance-token" content="SESSION_TOKEN">
+  <title>熱舞 Online · 維護與版本</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/history.css">
+  <script src="/common.js" defer></script>
+  <script src="/maintenance.js" defer></script>
+</head>
+<body class="history-page maintenance-page">
+<header class="topbar">
+  <div class="brand"><div><h1>維護與版本</h1></div></div>
+  <nav class="header-actions" aria-label="主要導覽">
+    <a class="page-link" href="/">歌曲庫</a>
+    <a class="page-link" href="/history">歷史成績</a>
+    <a class="page-link" href="/plays">遊玩次數</a>
+    <a class="page-link" href="/stats">個人統計</a>
+    <a class="page-link" href="/maintenance" aria-current="page">維護</a>
+  </nav>
+</header>
+<div id="maintenance-message" class="message" role="alert" hidden></div>
+<main class="history-workspace">
+  <section class="record-sheet" aria-labelledby="version-title">
+    <div class="sheet-intro">
+      <h2 id="version-title">版本</h2>
+      <p class="history-note">你現在用的是 <strong id="app-version">…</strong> 版。</p>
+    </div>
+    <div class="log-heading">
+      <p id="update-result" class="history-note" role="status">按右邊的按鈕，才會上網看看有沒有新版。</p>
+      <button id="check-update" type="button">看看有沒有新版</button>
+    </div>
+    <p id="update-banner" class="message" role="status" hidden></p>
+  </section>
+  <section class="record-sheet" aria-labelledby="storage-title">
+    <div class="sheet-intro">
+      <h2 id="storage-title">資料庫大小</h2>
+      <p class="history-note">成績都存在這裡。檔案太大時，按「整理資料庫」讓它變小，成績不會少。</p>
+    </div>
+    <table class="record-table" aria-labelledby="storage-title">
+      <tbody>
+        <tr><th scope="row">資料庫</th><td id="database-size">…</td></tr>
+        <tr><th scope="row">暫存檔（-wal）</th><td id="wal-size">…</td></tr>
+        <tr><th scope="row">備份</th><td id="backup-size">…</td></tr>
+      </tbody>
+    </table>
+    <div class="log-heading">
+      <p id="compact-result" class="history-note" role="status">整理前會先做一份備份並檢查，檢查沒過就不會動資料。</p>
+      <button id="compact" type="button" class="primary">整理資料庫</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>
