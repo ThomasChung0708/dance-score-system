@@ -52,6 +52,20 @@ def root_label(path):
     return parts[-2] if parts[-1].lower()=='songs' and len(parts)>=2 else parts[-1]
 
 
+# Every catalog input _catalog reads, plus chart and official-import counters.
+CATALOG_FINGERPRINT = (
+    'SELECT (SELECT group_concat(json_array(song_id,root_id,pack_id,relative_folder,folder_name,saved_title,'
+    "latest_title,latest_status,is_present,source_type,payload_json),'') FROM songs),"
+    "(SELECT group_concat(json_array(source_id,song_id,format,saved_title,saved_subtitle,payload_json),'') FROM song_sources),"
+    "(SELECT group_concat(json_array(pack_id,name,pack_type),'') FROM packs),"
+    "(SELECT group_concat(json_array(alias_id,song_id,display_title),'') FROM song_title_aliases),"
+    "(SELECT group_concat(json_array(song_id,file_id,gn),'') FROM official_song_sources),"
+    "(SELECT group_concat(json_array(root_id,root_kind),'') FROM library_roots),"
+    '(SELECT json_array(count(*),max(difficulty_id)) FROM game_difficulties),'
+    '(SELECT json_array(count(*),max(import_id)) FROM official_import_runs)'
+)
+
+
 class LibraryService:
     def __init__(self,path):
         self.path=Path(path).expanduser().resolve()
@@ -106,13 +120,20 @@ class LibraryService:
 
     def _catalog(self,root_id):
         # root_id None = every song location together (official, ADDON\SONG, StepMania, osu...).
+        # The file stamp is the free check; when a write moved it (most often a new play record),
+        # the catalog fingerprint decides whether the rows really changed.
         stamp=self._stamp()
         with self._cache_lock:
-            if root_id in self._cache and self._cache[root_id][0]==stamp:
-                return self._cache[root_id][1]
+            cached=self._cache.get(root_id)
+            if cached and cached[0]==stamp:
+                return cached[2]
         with self.open() as library:
             db=library.connection
             if root_id is not None:self._root(db,root_id)
+            fingerprint=hash(tuple(db.execute(CATALOG_FINGERPRINT).fetchone()))  # in-process cache only
+            if cached and cached[1]==fingerprint:
+                with self._cache_lock:self._cache[root_id]=(stamp,fingerprint,cached[2])
+                return cached[2]
             scope="(s.root_id=? OR r.root_kind='official_catalog')" if root_id is not None else '1'
             args=(root_id,) if root_id is not None else ()
             rows=[dict(r) for r in db.execute(
@@ -137,7 +158,7 @@ class LibraryService:
             ]
             r['_search']=folded('\n'.join([r['display_title'],r['relative_folder'],r['pack_name'] or '',r['file_id'] or '',r['gn'] or '',*extra[r['song_id']]]))
             r['_sort']=(folded(r['display_title']),r['song_id'])
-        with self._cache_lock:self._cache[root_id]=(stamp,rows)
+        with self._cache_lock:self._cache[root_id]=(stamp,fingerprint,rows)
         return rows
 
     def packs(self,root_id):

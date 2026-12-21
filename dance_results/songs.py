@@ -29,7 +29,6 @@ def display_title(song, sources=(), *, observed_titles=()):
     if song is None:
         return None
     song = dict(song)
-    raw = _payload(song)
     for key in ('saved_title', 'latest_title', 'title'):
         if _text(song.get(key)):
             return _text(song[key])
@@ -50,6 +49,7 @@ def display_title(song, sources=(), *, observed_titles=()):
             title = _without_dwi_number(title)
         if title:
             return title
+    raw = _payload(song)
     for title in song.get('title_candidates', raw.get('title_candidates', [])):
         if _text(title):
             return _without_dwi_number(title)

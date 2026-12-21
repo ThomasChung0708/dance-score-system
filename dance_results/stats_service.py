@@ -116,12 +116,11 @@ def personal_stats(service, *, now: datetime | None = None) -> dict:
                 source_songs.setdefault(source_type, 0)
             _record_chart(source_charts[source_type], lamp)
 
-            level_bucket = level_buckets.setdefault(level, _new_bucket())
-            _record_chart(level_bucket, lamp)
-            by_source = level_source_buckets.setdefault(
-                level,
-                {source: _new_bucket() for source in PRIMARY_SOURCES},
-            )
+            if level not in level_buckets:
+                level_buckets[level] = _new_bucket()
+                level_source_buckets[level] = {source: _new_bucket() for source in PRIMARY_SOURCES}
+            _record_chart(level_buckets[level], lamp)
+            by_source = level_source_buckets[level]
             if source_type not in by_source:
                 by_source[source_type] = _new_bucket()
             _record_chart(by_source[source_type], lamp)
