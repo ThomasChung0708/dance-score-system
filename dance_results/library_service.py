@@ -183,9 +183,12 @@ class LibraryService:
 
     def songs(
         self, root_id, *, query='', pack_id=None, category='all', order='asc',
-        offset=0, limit=60, lamp='',
+        offset=0, limit=60, lamp='', lv_min=None, lv_max=None,
     ):
         validate_lamp_filter(lamp)
+        for value, name in ((lv_min, 'LV 下限'), (lv_max, 'LV 上限')):
+            if value is not None:
+                integer(value, name)
         if category not in ('all','official','custom','download','unknown'):raise LibraryError('分類不正確。')
         if order not in ('asc','desc','plays_desc','plays_asc'):raise LibraryError('排序不正確。')
         integer(offset,'頁面起點');integer(limit,'每頁筆數',1)
@@ -197,6 +200,13 @@ class LibraryService:
               and (category=='all' or r['category']==category) and (not q or q in r['_search'])]
         with self.open() as library:
             db = library.connection
+            if lv_min is not None or lv_max is not None:
+                # A song matches when any of its charts has a known LV in range.
+                in_range = {r[0] for r in db.execute(
+                    'SELECT song_id FROM game_difficulties WHERE game_level BETWEEN ? AND ?',
+                    (0 if lv_min is None else lv_min, 9007199254740991 if lv_max is None else lv_max),
+                )}
+                rows = [r for r in rows if r['song_id'] in in_range]
             if lamp:
                 song_ids = [r['song_id'] for r in rows]
                 if lamp == 'UNPLAYED':

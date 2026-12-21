@@ -15,8 +15,10 @@ async function main() {
       options.map(option => option.value)), ['', 'ACP', 'AC', 'CLEAR', 'FAILED', 'UNPLAYED']);
     assert.equal(await page.locator('#lamp-filter option[value="UNPLAYED"]').textContent(), 'NO PLAY');
     await page.locator('#lamp-filter').selectOption('UNPLAYED');
-    await page.waitForURL(url => url.searchParams.get('lamp') === 'UNPLAYED');
+    await page.waitForURL(url => url.searchParams.get('lamp') === 'UNPLAYED' && url.searchParams.get('q') === 'Silly');
     await page.reload();
+    await page.waitForFunction(() => document.querySelector('#search').value === 'Silly');
+    await page.locator('#search').fill('');
     await page.waitForFunction(() => document.querySelector('#result-count').textContent === '共 3 首歌曲');
     assert.equal(await page.locator('#lamp-filter').inputValue(), 'UNPLAYED');
     await page.getByRole('button', {name: '官方歌曲', exact: false}).click();

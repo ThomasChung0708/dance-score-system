@@ -138,6 +138,21 @@ $('history-song-search').addEventListener('focusout', event => {
  if (!$('history-song-search').contains(event.relatedTarget)) closeSongOptions();
 });
 
+// Keeps every filter, the toggle and the open record in the address bar.
+function writeUrl(recordId = $('history-detail').hidden ? '' : new URLSearchParams(location.search).get('record_id')) {
+ const params = new URLSearchParams();
+ if (unboundTitle) {
+  params.set('title', unboundTitle);
+  if (unboundArtist !== null) params.set('artist', unboundArtist);
+ }
+ for (const [id, key] of [['history-song-id', 'song_id'], ['history-difficulty', 'difficulty'],
+   ['history-lamp', 'lamp'], ['history-player', 'player_name']]) {
+  if ($(id).value) params.set(key, $(id).value);
+ }
+ if ($('history-show-all').checked) params.set('show_all', '1');
+ if (recordId) params.set('record_id', recordId);
+ history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
+}
 function cell(tr,label,cls){const td=element('td',cls);td.dataset.label=label;tr.append(td);return td;}
 function row(record){
  const r=record,tr=element('tr','record-row');tr.dataset.recordId=r.record_id;tr.dataset.updateKind=r.update_summary.kind;
@@ -149,6 +164,11 @@ function row(record){
    ...(r.difficulty ? {difficulty: r.difficulty} : {})});
  td.append(title, element('span', 'difficulty-chip difficulty-' + (r.difficulty || 'unknown').toLowerCase(),
    (r.difficulty || '難度未設定') + ' / LV ' + text(r.game_level)));
+ if (r.song_id) {
+  const library = element('a', 'record-library-link', '在歌曲庫看');
+  library.href = '/?song_id=' + r.song_id;
+  td.append(library);
+ }
  for (const warning of r.warnings || []) {
   if (warning.code === 'CHART_NOTES_CHANGED') td.append(element('p', 'monitor-note',
    '警告 CHART_NOTES_CHANGED：目錄 ' + text(warning.catalog_notes) + '／選曲 ' +
@@ -164,13 +184,18 @@ function row(record){
 }
 async function load(){
  const version=++loadVersion;try{message('');const args=new URLSearchParams({offset,limit:60});for(const [id,key]of [['history-song-id','song_id'],['history-difficulty','difficulty'],['history-lamp','lamp'],['history-player','player_name']])if($(id).value)args.set(key,$(id).value);
+ if ($('history-show-all').checked) args.set('all', '1');
  if (unboundTitle) {
   args.set('title', unboundTitle);
   if (unboundArtist !== null) args.set('artist', unboundArtist);
  }
  const data=await api('/api/history?'+args);if(version!==loadVersion)return;
  $('history-play-count').hidden = data.play_count === null;
- $('history-play-count').textContent = data.play_count === null ? '' : '這首歌共遊玩 '+data.play_count+' 次（全部難度）';
+ $('history-play-count-text').textContent = data.play_count === null ? '' : '這首歌共遊玩 '+data.play_count+' 次（全部難度）';
+ const songId = $('history-song-id').value;
+ $('history-library-link').hidden = !songId;
+ $('history-library-link').href = '/?song_id=' + songId;
+ $('history-plays-link').href = '/plays' + (songId ? '?song_id=' + songId : '');
  $('history-count').textContent='共 '+data.total+' 筆成績 · 本頁 '+data.records.length+' 筆';$('history-prev').disabled=offset===0;$('history-next').disabled=offset+60>=data.total;$('history-rows').replaceChildren(...data.records.map(row));
  if(!data.records.length){const tr=element('tr','empty-records'),td=element('td','','尚無符合條件的正式成績。');td.colSpan=7;tr.append(td);$('history-rows').append(tr);}
  $('history-bests').replaceChildren();for(const d of data.bests){const group=element('section','history-best-group'),h=element('h3','chart-label',d.difficulty+(d.comparison_paused?' · 比較暫停':''));group.append(h,DanceFX.bestPair({difficulty:d.difficulty,best_score_record:d.my_best_score,best_lamp_record:d.best_lamp_record,best_lamp:d.best_clear_lamp,comparison_paused:d.comparison_paused},{songId:d.song_id}));$('history-bests').append(group);}
@@ -178,7 +203,7 @@ async function load(){
 }
 async function detail(id){
  const version=++detailVersion;try{const r=await api('/api/history/detail?record_id='+id);if(version!==detailVersion)return;
- $('history-detail').hidden=false;$('history-detail-title').textContent=r.title+' · '+(r.difficulty || '難度未設定')+' / Record #'+r.record_id;$('history-detail-score').replaceChildren(DanceFX.lamp(r.lamp_status),DanceFX.scorePanel(r),DanceFX.updateSummary(r.update_summary));$('history-metadata').replaceChildren();
+ $('history-detail').hidden=false;writeUrl(String(r.record_id));$('history-detail-title').textContent=r.title+' · '+(r.difficulty || '難度未設定')+' / Record #'+r.record_id;$('history-detail-score').replaceChildren(DanceFX.lamp(r.lamp_status),DanceFX.scorePanel(r),DanceFX.updateSummary(r.update_summary));$('history-metadata').replaceChildren();
  for(const [label,value]of [['Song ID',r.song_id],['Pack',r.source_type==='official'?'Official / K':r.pack_name],['SongFolder',r.relative_folder],['難度',r.difficulty],['歌曲 LV',r.game_level],['本人暱稱',r.player_name],['遊玩模式',r.play_mode],['完成狀態',r.completion_status],['Perfect / Cool / Bad / Miss',[r.perfect,r.cool,r.bad,r.miss].map(text).join(' / ')],['最高連擊',r.max_combo],['原始總積分',r.game_score],['成績評級',r.grade],['原存 EX / MAX',r.ex_score+' / '+text(r.max_score)],['原存差值 / 百分比',text(r.max_difference)+' / '+text(r.percentage)],['MAX 計分制度',r.max_label],['跨場次比較',r.comparison?.ranking_paused?'基準衝突，比較暫停':'無已知衝突／舊紀錄'],['MAX 驗證狀態',r.max_status==='confirmed'?'已驗證當次基礎':r.max_status==='legacy_basis_unreviewed'?'歷史原值保留，基礎待稽核':'未知'],['catalog_total_notes',r.catalog_total_notes],['judged_total',r.judged_total],['max_basis_notes',r.max_basis_notes],['燈號依據',r.lamp_verification?.source==='system_result_judgments'?'本系統結算判定':'歷史／遊戲證據'],['Session',r.session_id],['Review',r.review_id],['遊玩時間',localTime(r.played_at_verified===false?null:r.played_at)],['時間來源',r.played_at_source],['確認時間',localTime(r.confirmed_at)],['確認方法',r.confirmation_method],['更新證據來源',r.update_summary.source]]){$('history-metadata').append(element('dt','',label),element('dd','',text(value)));}
  $('history-evidence').textContent=JSON.stringify(r.evidence,null,2);$('history-image').hidden=true;$('history-image-error').textContent='';if(imageUrl){URL.revokeObjectURL(imageUrl);imageUrl=null;}
  $('history-detail').scrollIntoView({block:'start',behavior:'instant'});
@@ -188,7 +213,8 @@ async function detail(id){
  if(response.ok){const blob=await response.blob();if(version!==detailVersion)return;imageUrl=URL.createObjectURL(blob);$('history-image').onload=()=>{if(version===detailVersion&&!$('history-detail').hidden)$('history-detail').scrollIntoView({block:'start',behavior:'instant'});};$('history-image').src=imageUrl;$('history-image').hidden=false;}else $('history-image-error').textContent=(await response.json()).error;
  }catch(e){if(version===detailVersion)message(e.message);}
 }
-$('close-history-detail').addEventListener('click',()=>{++detailVersion;$('history-detail').hidden=true;});
+$('close-history-detail').addEventListener('click',()=>{++detailVersion;$('history-detail').hidden=true;writeUrl('');});
+$('history-show-all').addEventListener('change', () => $('history-filter').requestSubmit());
 $('history-filter').addEventListener('submit', async event => {
  event.preventDefault();
  if (songComposing) return;
@@ -204,16 +230,7 @@ $('history-filter').addEventListener('submit', async event => {
  }
  closeSongOptions();
  offset = 0;
- const params = new URLSearchParams();
- if (unboundTitle) {
-  params.set('title', unboundTitle);
-  if (unboundArtist !== null) params.set('artist', unboundArtist);
- }
- for (const [id, key] of [['history-song-id', 'song_id'], ['history-difficulty', 'difficulty'],
-   ['history-lamp', 'lamp'], ['history-player', 'player_name']]) {
-  if ($(id).value) params.set(key, $(id).value);
- }
- history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
+ writeUrl();
  load();
 });
 $('history-prev').addEventListener('click',()=>{offset=Math.max(0,offset-60);load();});$('history-next').addEventListener('click',()=>{offset+=60;load();});
@@ -226,6 +243,7 @@ $('history-clear').addEventListener('click', () => {
  $('history-difficulty').value = '';
  $('history-lamp').value = '';
  $('history-player').value = '';
+ $('history-show-all').checked = false;
  offset = 0;
  ++detailVersion;
  $('history-detail').hidden = true;
@@ -255,6 +273,7 @@ if ([...$('history-lamp').options].some(option => option.value === requestedLamp
 }
 const requestedPlayer = new URLSearchParams(location.search).get('player_name');
 if (requestedPlayer) $('history-player').value = requestedPlayer;
+$('history-show-all').checked = new URLSearchParams(location.search).get('show_all') === '1';
 const initial = new URLSearchParams(location.search).get('record_id');
 load().then(() => {
  if (initial && /^\d+$/.test(initial) && new URLSearchParams(location.search).get('record_id') === initial) {

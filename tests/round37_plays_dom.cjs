@@ -37,7 +37,7 @@ async function main() {
     assert.equal(await known.locator('.plays-ex').textContent(), '1482');
     assert.equal(await known.locator('.clear-lamp').getAttribute('data-lamp'), 'AC');
     await page.screenshot({path: output + '/plays-desktop.png', fullPage: true});
-    await known.locator('a').focus();
+    await known.locator('a.record-title').focus();
     await page.keyboard.press('Enter');
     await page.waitForURL(url => url.pathname === '/history' && url.searchParams.get('song_id') === songId);
     await page.waitForFunction(() => document.querySelector('#history-play-count').textContent.includes('3 次'));

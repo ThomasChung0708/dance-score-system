@@ -188,7 +188,7 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                         lamp=args.get('lamp', [''])[0],
                         title=args.get('title', [None])[0],
                         artist=args.get('artist', [None])[0],
-                        hide_no_update=True,
+                        hide_no_update=args.get('all', [''])[0] != '1',
                     )
                 elif parsed.path == '/api/plays/top':
                     result = submissions.top_plays(number('limit', 30))
@@ -249,6 +249,8 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                         offset=number('offset', 0),
                         limit=number('limit', 60),
                         lamp=args.get('lamp', [''])[0],
+                        lv_min=number('lv_min'),
+                        lv_max=number('lv_max'),
                     )
                 elif parsed.path.startswith('/api/songs/'):
                     try:
