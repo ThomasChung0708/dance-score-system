@@ -7,6 +7,7 @@
   const bar = $('game-status');
   let lastCatalog;
   let lastDetail = '';
+  let lastSkipped = '';
 
   function time(value) {
     if (!value) return '—';
@@ -23,7 +24,7 @@
     if (status.last_sync_at) parts.push('最後檢查 ' + time(status.last_sync_at));
     if (status.imported_total) parts.push('這次開啟後新增 ' + status.imported_total + ' 筆成績');
     if (status.pending.length) parts.push(status.pending.length + ' 筆等歌單更新後再存');
-    if (status.rejected.length) parts.push(status.rejected.length + ' 筆格式不正確未存');
+    if (status.rejected.length) parts.push(status.rejected.length + ' 筆沒存進來（在「遊戲資料夾」裡看原因）');
     if (status.last_error) parts.push(status.last_error);
     return parts.join(' · ');
   }
@@ -40,8 +41,6 @@
     status.last_imported.slice(0, 5).forEach((item) => {
       add('新成績', `${item.title || ''} ${item.difficulty} ${item.lamp || ''} EX ${item.ex_score}`);
     });
-    status.pending.slice(0, 3).forEach((item) => add('等待中', item.reason || ''));
-    status.rejected.slice(0, 3).forEach((item) => add('未存', item.reason || ''));
     // Rebuilding unchanged rows every poll would clear the user's text selection.
     const key = JSON.stringify(rows);
     if (key === lastDetail) return;
@@ -49,6 +48,49 @@
     $('game-detail').replaceChildren(...rows.map(([label, value]) => {
       const row = element('p');
       row.append(element('strong', '', label + '：'), value);
+      return row;
+    }));
+  }
+
+  // One readable line per skipped results.jsonl line: song, chart, judgements and why.
+  function skippedMeta(item) {
+    const parts = [];
+    if (item.at) {
+      const date = new Date(item.at);
+      parts.push(Number.isNaN(date.getTime()) ? item.at : date.toLocaleString());
+    }
+    const chart = [item.difficulty, item.level !== undefined ? 'LV' + item.level : ''].filter(Boolean).join(' ');
+    if (chart) parts.push(chart);
+    if (item.grade) parts.push(item.grade);
+    const counts = [item.perfect, item.cool, item.bad, item.miss];
+    if (counts.every(Number.isInteger)) {
+      const judged = counts.reduce((sum, value) => sum + value, 0);
+      parts.push('判定 ' + judged + (item.chart_judged !== undefined ? ' / 整首 ' + item.chart_judged : ''));
+    }
+    if (item.failed) parts.push('沒過關');
+    if (item.online) parts.push('連線');
+    if (Number.isInteger(item.offset)) parts.push('第 ' + item.offset + ' 位元組');
+    return parts.join(' · ');
+  }
+
+  function renderSkipped(status) {
+    const section = $('game-skipped');
+    if (!section) return;
+    const items = [
+      ...status.rejected.map((item) => ['沒存', item]),
+      ...status.pending.map((item) => ['等歌單更新', item]),
+    ];
+    const key = JSON.stringify(items);
+    if (key === lastSkipped) return;
+    lastSkipped = key;
+    section.hidden = items.length === 0;
+    $('game-skipped-list').replaceChildren(...items.map(([kind, item]) => {
+      const row = element('li');
+      row.append(
+        element('strong', '', item.title || '看不出歌名'),
+        element('span', 'game-skipped-meta', skippedMeta(item)),
+        element('span', 'game-skipped-reason', kind + '：' + (item.reason || '')),
+      );
       return row;
     }));
   }
@@ -97,6 +139,7 @@
       }
     }
     renderDetail(status);
+    renderSkipped(status);
     const catalogAt = status.catalog ? status.catalog.synced_at : null;
     if (lastCatalog !== undefined && catalogAt && catalogAt !== lastCatalog) {
       // The song list just changed (e.g. the first sync after choosing the game folder).
@@ -129,7 +172,7 @@
     parts.push(run.imported ? '新增 ' + run.imported + ' 筆成績' : '沒有新成績');
     if (run.catalog_changed) parts.push('歌單已更新');
     if (run.pending) parts.push(run.pending + ' 筆等歌單更新後再存');
-    if (run.rejected) parts.push(run.rejected + ' 筆格式不正確未存');
+    if (run.rejected) parts.push(run.rejected + ' 筆沒存進來（看下面清單）');
     let text = parts.join(' · ');
     const selected = status.characters.find((c) => c.selected);
     if (selected && !selected.has_results) {
@@ -189,6 +232,57 @@
     }
   }
 
+  // Busy label while a click runs; the label comes back even when it fails.
+  async function busy(control, label, work) {
+    const before = control.textContent;
+    showError('');
+    control.disabled = true;
+    control.textContent = label;
+    try {
+      await work();
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      control.disabled = false;
+      control.textContent = before;
+    }
+  }
+
+  function rescan() {
+    return busy($('game-rescan'), '讀取中…', async () => {
+      const status = await api('/api/game/rescan', {});
+      render(status);
+      showResult(status);
+    });
+  }
+
+  function copyReport() {
+    return busy($('game-copy-report'), '準備中…', async () => {
+      const {text} = await api('/api/game/report', {});
+      const box = $('game-report');
+      box.value = text;
+      try {
+        await navigator.clipboard.writeText(text);
+        box.hidden = true;
+        $('game-result').textContent = '已複製回報（沒有路徑和名字），可以直接貼給維護者。';
+      } catch (error) {
+        box.hidden = false;
+        box.select();
+        $('game-result').textContent = '沒辦法自動複製：請按 Ctrl+C 複製下面的文字。';
+      }
+      $('game-result').hidden = false;
+    });
+  }
+
+  function pickFolder() {
+    return busy($('game-pick'), '請在跳出的視窗選…', async () => {
+      const {game_dir: picked} = await api('/api/game/pick-folder', {});
+      if (!picked) return;
+      $('game-dir').value = picked;
+      await saveAndSync({game_dir: picked});
+    });
+  }
+
   async function download(path, filename, trigger) {
     showError('');
     try {
@@ -231,6 +325,9 @@
     if (retryButton) {
       retryButton.addEventListener('click', retryRejected);
     }
+    $('game-pick').addEventListener('click', pickFolder);
+    $('game-rescan').addEventListener('click', rescan);
+    $('game-copy-report').addEventListener('click', copyReport);
     const exportCsv = $('game-export-csv');
     if (exportCsv) {
       exportCsv.addEventListener('click', () => {

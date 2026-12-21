@@ -16,10 +16,14 @@ progress history and Recent Update treat them like any other formal result.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -27,7 +31,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import song_cache
+from . import __version__, song_cache
 from .achievements import empty_progress, feedback, progress_for_songs
 from .record_events import RecordEventFeed
 from .bests_policy import EX_POLICY
@@ -60,6 +64,42 @@ def _song_format_fields(song_format) -> tuple[str | None, str]:
 
 def _normalize_line(raw: bytes) -> bytes:
     return raw.removeprefix(UTF8_BOM)
+
+
+# What a skipped line shows on screen and in the report: never the player name or a path.
+DETAIL_STRINGS = ('at', 'grade')
+DETAIL_INTS = {
+    'level': 'level', 'perfect': 'perfect', 'cool': 'cool', 'bad': 'bad', 'miss': 'miss',
+    'maxCombo': 'max_combo', 'chartJudged': 'chart_judged',
+}
+PATH_PATTERN = re.compile(r'(?:[A-Za-z]:[\\/]|\\\\)[^\r\n\'"]*')
+
+
+def line_details(raw) -> dict:
+    """Song title, time, difficulty and judgements of a result line, as far as it can be read."""
+    if isinstance(raw, str):
+        raw = raw.encode('utf-8', 'replace')
+    try:
+        data = json.loads(_normalize_line(raw).decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    song = data.get('song') if isinstance(data.get('song'), dict) else {}
+    details = {}
+    if isinstance(song.get('title'), str) and song['title']:
+        details['title'] = song['title'][:200]
+    if data.get('difficulty') in DIFFICULTY_LABELS:
+        details['difficulty'] = DIFFICULTY_LABELS[data['difficulty']]
+    for key in DETAIL_STRINGS:
+        if isinstance(data.get(key), str) and data[key]:
+            details[key] = data[key][:200]
+    for key, name in DETAIL_INTS.items():
+        if type(data.get(key)) is int:
+            details[name] = data[key]
+    details['failed'] = data.get('failed') is True
+    details['online'] = data.get('online') is True
+    return details
 
 
 def utc_now() -> str:
@@ -582,6 +622,27 @@ def import_line(db, data: dict, raw: bytes, *, source_path: str, offset: int, re
     return {'record_id': record_id, 'song_id': song_id, 'difficulty': label, 'lamp': lamp, 'ex_score': score['ex_score']}
 
 
+def _import_with_backup(db, database: Path, backup: dict, data: dict, raw: bytes, **kwargs) -> dict | None:
+    """import_line in a savepoint, with the pre-sync backup taken right before the first line that
+    really writes. A pass that only skips, waits on or rejects lines copies nothing (the backup of a
+    192 MB library takes about 4.5 s). The backup reads the committed file, so the first import is
+    rolled back, the backup taken while nothing is changed yet, and the line imported again."""
+    while True:
+        db.execute('SAVEPOINT game_line')
+        try:
+            result = import_line(db, data, raw, **kwargs)
+        except BaseException:
+            db.execute('ROLLBACK TO game_line')
+            db.execute('RELEASE game_line')
+            raise
+        if result is None or backup.get('path') is not None:
+            db.execute('RELEASE game_line')
+            return result
+        db.execute('ROLLBACK TO game_line')
+        db.execute('RELEASE game_line')
+        backup['path'] = verified_backup(db, database, BACKUP_LABEL)
+
+
 # ---------------------------------------------------------------- service
 
 
@@ -645,6 +706,17 @@ def _normalize_rejected(items) -> list[dict]:
 
 def _merge_rejected(existing, incoming) -> list[dict]:
     return _normalize_rejected(list(reversed(incoming)) + _normalize_rejected(existing))
+
+
+def _pending_status(pending: dict) -> list[dict]:
+    items = []
+    for key, item in list(pending.items())[:20]:
+        file, _, offset = key.rpartition('#')
+        items.append({
+            'file': file, 'offset': int(offset) if offset.isdigit() else None,
+            'reason': item.get('reason'), **line_details(item.get('line') or ''),
+        })
+    return items
 
 
 def _stamp(path: Path):
@@ -936,9 +1008,7 @@ class GameSync:
                 if imported:
                     self._status['last_imported'] = (imported + self._status['last_imported'])[:20]
                 self._status['rejected'] = list(state['rejected'])
-                self._status['pending'] = [
-                    {'file': key.rsplit('#', 1)[0], 'reason': item.get('reason')} for key, item in state['pending'].items()
-                ][:20]
+                self._status['pending'] = _pending_status(state['pending'])
                 if catalog_stats is not None:
                     self._status['catalog'] = catalog_stats
                 self._status['characters'] = characters
@@ -1010,7 +1080,7 @@ class GameSync:
         if not work:
             return imported, rejected
 
-        backup = None
+        backup: dict = {}
         with self._write() as db:
             batches = []
             for key, new_offset, lines, pending in work:
@@ -1021,23 +1091,15 @@ class GameSync:
                     if (normalized := _normalize_line(raw)).strip()
                 ]
                 batches.append((key, new_offset, todo))
-            if any(not already_imported(db, raw) for _, _, todo in batches for _, raw in todo):
-                # The backup must see exactly what this transaction sees: take it before any write.
-                backup = verified_backup(db, self.database, BACKUP_LABEL)
             resolver = _Resolver(db, folder)
             for key, new_offset, todo in batches:
                 for position, raw in todo:
                     pending_key = f'{key}#{position}'
                     try:
                         data = parse_line(raw)
-                        db.execute('SAVEPOINT game_line')
-                        try:
-                            result = import_line(db, data, raw, source_path=key, offset=position, resolver=resolver)
-                            db.execute('RELEASE game_line')
-                        except BaseException:
-                            db.execute('ROLLBACK TO game_line')
-                            db.execute('RELEASE game_line')
-                            raise
+                        result = _import_with_backup(
+                            db, self.database, backup, data, raw, source_path=key, offset=position, resolver=resolver,
+                        )
                         state['pending'].pop(pending_key, None)
                         if result is not None:
                             song = data['song']
@@ -1048,13 +1110,13 @@ class GameSync:
                         state['pending'][pending_key] = {'line': raw.decode('utf-8', 'replace'), 'reason': str(error)}
                     except (ResultLineError, ValueError, sqlite3.IntegrityError) as error:
                         state['pending'].pop(pending_key, None)
-                        rejected.append({'file': key, 'offset': position, 'reason': str(error)})
+                        rejected.append({'file': key, 'offset': position, 'reason': str(error), **line_details(raw)})
                 state['files'][key] = {'offset': new_offset}
         # _write commits the entire batch before any client can see a receipt.
         for record in imported:
             self.event_feed.publish(record['record_id'])
-        if backup is not None:
-            prune_backups(self.database, BACKUP_LABEL, newest=backup, keep=KEEP_BACKUPS)
+        if backup:
+            prune_backups(self.database, BACKUP_LABEL, newest=backup['path'], keep=KEEP_BACKUPS)
         return imported, rejected
 
     def _read_rejected_line(self, folder: GameFolder, file_str, offset) -> tuple[bytes | None, str | None]:
@@ -1113,20 +1175,14 @@ class GameSync:
                 attempted += 1
                 raw, read_error = self._read_rejected_line(folder, entry.get('file'), entry.get('offset'))
                 if read_error is not None:
-                    remaining_rejected.append({
-                        'file': entry.get('file'),
-                        'offset': entry.get('offset'),
-                        'reason': read_error,
-                    })
+                    remaining_rejected.append({**entry, 'reason': read_error})
                     still_rejected_count += 1
                 else:
                     readable.append((entry, raw))
 
-            backup = None
+            backup: dict = {}
             if readable:
                 with self._write() as db:
-                    if any(not already_imported(db, raw) for _, raw in readable):
-                        backup = verified_backup(db, self.database, BACKUP_LABEL)
                     resolver = _Resolver(db, folder)
                     for entry, raw in readable:
                         file_str = entry['file']
@@ -1134,16 +1190,10 @@ class GameSync:
                         pending_key = f'{file_str}#{offset}'
                         try:
                             data = parse_line(raw)
-                            db.execute('SAVEPOINT game_retry_line')
-                            try:
-                                result = import_line(
-                                    db, data, raw, source_path=file_str, offset=offset, resolver=resolver,
-                                )
-                                db.execute('RELEASE game_retry_line')
-                            except BaseException:
-                                db.execute('ROLLBACK TO game_retry_line')
-                                db.execute('RELEASE game_retry_line')
-                                raise
+                            result = _import_with_backup(
+                                db, self.database, backup, data, raw,
+                                source_path=file_str, offset=offset, resolver=resolver,
+                            )
                             state['pending'].pop(pending_key, None)
                             if result is not None:
                                 song = data['song']
@@ -1166,6 +1216,7 @@ class GameSync:
                                 'file': file_str,
                                 'offset': offset,
                                 'reason': str(error),
+                                **line_details(raw),
                             })
                             still_rejected_count += 1
 
@@ -1173,20 +1224,146 @@ class GameSync:
             _write_json(self.state_path, state)
             for record in imported_records:
                 self.event_feed.publish(record['record_id'])
-            if backup is not None:
-                prune_backups(self.database, BACKUP_LABEL, newest=backup, keep=KEEP_BACKUPS)
+            if backup:
+                prune_backups(self.database, BACKUP_LABEL, newest=backup['path'], keep=KEEP_BACKUPS)
             with self._lock:
                 self._status['imported_total'] += len(imported_records)
                 if imported_records:
                     self._status['last_imported'] = (imported_records + self._status['last_imported'])[:20]
                 self._status['rejected'] = list(state['rejected'])
-                self._status['pending'] = [
-                    {'file': key.rsplit('#', 1)[0], 'reason': item.get('reason')}
-                    for key, item in state['pending'].items()
-                ][:20]
+                self._status['pending'] = _pending_status(state['pending'])
             return {
                 'attempted': attempted,
                 'imported': imported_count,
                 'unresolved': unresolved_count,
                 'still_rejected': still_rejected_count,
             }
+
+    def rescan(self) -> dict:
+        """Read the chosen character's whole results.jsonl again from the first line.
+
+        Safe to repeat: a line that is already saved is found by its hash (already_imported) and
+        skipped, so this never stores a play twice. It finds lines an older version skipped
+        without listing them, and fills in details for lines listed before details were kept."""
+        with self._run_lock:
+            state = _read_json(self.state_path, None)
+            if isinstance(state, dict):
+                state['files'] = {}
+                state['rejected'] = []
+                _write_json(self.state_path, state)
+            self._set(rejected=[])
+            with self._lock:
+                imported_before = self._status['imported_total']
+        status = self.sync_now()
+        # A background pass may have done the reading first; count everything since the click.
+        status['last_run'] = dict(
+            status.get('last_run') or {},
+            imported=status['imported_total'] - imported_before,
+            rejected=len(status['rejected']),
+        )
+        return status
+
+    def report(self) -> str:
+        """Plain text for the maintainer: no paths, no player, character or account names."""
+        status = self.status()
+        private = [status.get('game_dir'), str(Path.home()), os.environ.get('USERNAME'), os.environ.get('USERPROFILE')]
+        for character in status.get('characters') or []:
+            private += [character.get('key'), character.get('label'), character.get('name'), character.get('account')]
+        private = sorted({value for value in private if isinstance(value, str) and len(value) >= 2}, key=len, reverse=True)
+
+        def clean(text) -> str:
+            text = PATH_PATTERN.sub('<路徑>', str(text or ''))
+            for value in private:
+                text = re.sub(re.escape(value), '<名字>', text, flags=re.IGNORECASE)
+            return text
+
+        catalog = status.get('catalog') or {}
+        lines = [
+            '熱舞成績工具 遊戲同步回報（已去除路徑與名字）',
+            f'版本 {__version__} · 產生於 {utc_now()}',
+            f'狀態 {status.get("state")} · 最後檢查 {status.get("last_sync_at") or "—"}',
+            f'這次開啟新增 {status.get("imported_total", 0)} 筆 · 等歌單 {len(status["pending"])} 筆'
+            f' · 未存 {len(status["rejected"])} 筆（最多記 {MAX_REJECTED} 筆）',
+            f'歌單快取版本 {catalog.get("cache_version", "—")}',
+        ]
+        if status.get('last_error'):
+            lines.append('錯誤：' + clean(status['last_error']))
+        for kind, items in (('未存', status['rejected']), ('等歌單', status['pending'])):
+            for item in items:
+                lines += ['', f'[{kind}] ' + describe_line(item), '  原因：' + clean(item.get('reason'))]
+        return '\n'.join(lines) + '\n'
+
+
+def describe_line(item: dict) -> str:
+    """One readable line: where, when, which song and chart, and the judgements."""
+    parts = ['位置 ' + str(item.get('offset', '—')), str(item.get('at') or '時間不明'), str(item.get('title') or '歌名不明')]
+    chart = ' '.join(str(v) for v in (item.get('difficulty'), 'LV' + str(item['level']) if 'level' in item else None) if v)
+    if chart:
+        parts.append(chart)
+    if item.get('grade'):
+        parts.append(str(item['grade']))
+    counts = [item.get(key) for key in ('perfect', 'cool', 'bad', 'miss')]
+    if all(type(value) is int for value in counts):
+        judged = f'判定 P{counts[0]} C{counts[1]} B{counts[2]} M{counts[3]} = {sum(counts)}'
+        if 'chart_judged' in item:
+            judged += f' / 整首 {item["chart_judged"]}'
+        parts.append(judged)
+    if 'max_combo' in item:
+        parts.append(f'連擊 {item["max_combo"]}')
+    if item.get('failed'):
+        parts.append('沒過關')
+    if item.get('online'):
+        parts.append('連線')
+    return ' · '.join(parts)
+
+
+# ---------------------------------------------------------------- folder picker
+
+PICK_SCRIPT = r'''
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = $env:DANCE_PICK_TITLE
+$dialog.ShowNewFolderButton = $false
+$start = $env:DANCE_PICK_START
+if ($start -and (Test-Path -LiteralPath $start -PathType Container)) { $dialog.SelectedPath = $start }
+if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dialog.SelectedPath)
+}
+$owner.Dispose()
+'''
+PICK_TIMEOUT = 600
+_pick_lock = threading.Lock()
+
+
+def pick_folder(initial: str = '') -> str | None:
+    """Windows' own folder window, opened by the tool on this computer. None when cancelled.
+
+    PowerShell instead of tkinter: the packaged exe is built without tkinter (BuildExe.cmd), and a
+    separate process keeps the dialog off the web server's threads."""
+    if sys.platform != 'win32':
+        raise GameFolderError('這台電腦開不了選資料夾的視窗，請直接貼上路徑。')
+    if not _pick_lock.acquire(blocking=False):
+        raise GameFolderError('選資料夾的視窗已經開著了，請先在那個視窗選好。')
+    try:
+        powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
+        encoded = base64.b64encode(PICK_SCRIPT.encode('utf-16-le')).decode('ascii')
+        # Text reaches the script only through environment variables, never inside the command.
+        env = dict(os.environ, DANCE_PICK_TITLE='選有 dance.exe 的遊戲資料夾', DANCE_PICK_START=initial or '')
+        try:
+            result = subprocess.run(
+                [str(powershell), '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+                capture_output=True, env=env, timeout=PICK_TIMEOUT,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+        except subprocess.TimeoutExpired as error:
+            raise GameFolderError('選資料夾的視窗開太久了，請再按一次。') from error
+        except OSError as error:
+            raise GameFolderError('打不開選資料夾的視窗，請直接貼上路徑。') from error
+        if result.returncode != 0:
+            raise GameFolderError('打不開選資料夾的視窗，請直接貼上路徑。')
+        return result.stdout.decode('utf-8', 'replace').strip() or None
+    finally:
+        _pick_lock.release()

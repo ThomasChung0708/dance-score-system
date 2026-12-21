@@ -16,7 +16,7 @@ import webbrowser
 from .app_paths import default_database
 from .database import LibraryDatabase
 from .game_folder import GameFolderError
-from .game_sync import GameSync
+from .game_sync import GameSync, pick_folder
 from .library_service import LibraryError, LibraryService
 from .record_events import RecordEventFeed, RecordStorageStatus
 from .submissions import SubmissionService
@@ -314,6 +314,15 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                     except GameFolderError as error:
                         raise LibraryError(str(error))
                     result = {**counts, 'status': game.status()}
+                elif route == '/api/game/rescan':
+                    result = game.rescan()
+                elif route == '/api/game/report':
+                    result = {'text': game.report()}
+                elif route == '/api/game/pick-folder':
+                    try:
+                        result = {'game_dir': pick_folder(game.game_dir())}
+                    except GameFolderError as error:
+                        raise LibraryError(str(error))
                 elif route == '/api/difficulty':
                     result = service.save_difficulty(body)
                 elif route == '/api/scan':
