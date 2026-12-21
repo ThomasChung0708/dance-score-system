@@ -54,7 +54,7 @@ function lamp(status,{compact=false,upgrade=false,failure=false}={}){
  return n;
 }
 function when(record){if(!record?.played_at_source)return '時間未確認';const d=new Date(record.played_at);return Number.isNaN(d.valueOf())?'時間未確認':d.toLocaleString();}
-function recordLink(record,songId,difficulty){const a=el('a','record-link','#'+record.record_id);a.href='/history?'+new URLSearchParams({record_id:record.record_id,...(songId?{song_id:songId}:{}),...(difficulty?{difficulty}: {})});a.setAttribute('aria-label','查看 Record #'+record.record_id+' 原始結算截圖');return a;}
+function recordLink(record,songId,difficulty){const a=el('a','record-link','#'+record.record_id);a.href='/history?'+new URLSearchParams({record_id:record.record_id,...(songId?{song_id:songId}:{}),...(difficulty?{difficulty}: {})});a.setAttribute('aria-label','查看 Record #'+record.record_id+' 成績紀錄');return a;}
 function scorePanel(record,{animate=false}={}){
  const status=record.score_status||{ex_score:record.ex_score,max_score:record.max_status==='confirmed'?record.max_score:null,display:record.display,max_verified:record.max_status==='confirmed'};
  const n=el('div','score-status'),line=el('div','score-line');line.append(el('span','score-prefix','EX'),el('strong','score-number'+(animate?' score-refresh':''),status.ex_score??'—'));
@@ -272,7 +272,7 @@ document.addEventListener('DOMContentLoaded',()=>{if(visibility)new MutationObse
  const token = DanceCommon.token;
  const delivered = new Set();
  let polling = false, initialized = false;
- let pollDelay = 2000;
+ let pollDelay = 2000, timer = null;
  async function poll() {
   if (polling) return;
   polling = true;
@@ -303,8 +303,13 @@ document.addEventListener('DOMContentLoaded',()=>{if(visibility)new MutationObse
    // The existing polling loop retries a transient connection failure.
   } finally {
    polling = false;
-   setTimeout(poll, pollDelay);
+   // A hidden tab stops polling; visibilitychange resumes it.
+   if (document.visibilityState !== 'hidden') timer = setTimeout(poll, pollDelay);
   }
  }
+ document.addEventListener('visibilitychange', () => {
+  clearTimeout(timer);
+  if (document.visibilityState !== 'hidden') poll();
+ });
  poll();
 })();

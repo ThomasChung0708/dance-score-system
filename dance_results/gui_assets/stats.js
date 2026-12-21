@@ -210,6 +210,7 @@
       sourceFilter = btn.dataset.sourceFilter || 'all';
       document.querySelectorAll('.stats-filter-btn').forEach((other) => {
         other.classList.toggle('selected', other === btn);
+        other.setAttribute('aria-pressed', String(other === btn));
       });
       if (currentStats) renderLevels(currentStats);
     });

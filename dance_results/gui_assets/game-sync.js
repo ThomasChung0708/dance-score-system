@@ -5,8 +5,8 @@
   const button = $('game-button');
   const dialog = $('game-dialog');
   const bar = $('game-status');
-  let lastImported = null;
   let lastCatalog;
+  let lastDetail = '';
 
   function time(value) {
     if (!value) return '—';
@@ -29,14 +29,8 @@
   }
 
   function renderDetail(status) {
-    const detail = $('game-detail');
-    if (!detail) return;
-    detail.replaceChildren();
-    const add = (label, value) => {
-      const row = element('p');
-      row.append(element('strong', '', label + '：'), value);
-      detail.append(row);
-    };
+    const rows = [];
+    const add = (label, value) => rows.push([label, value]);
     if (status.catalog) {
       const c = status.catalog;
       add('歌單', `官方新增 ${c.official_added || 0}、更新 ${c.official_updated || 0}；外部新增 ${c.external_added || 0}、更新 ${c.external_updated || 0}`);
@@ -48,6 +42,15 @@
     });
     status.pending.slice(0, 3).forEach((item) => add('等待中', item.reason || ''));
     status.rejected.slice(0, 3).forEach((item) => add('未存', item.reason || ''));
+    // Rebuilding unchanged rows every poll would clear the user's text selection.
+    const key = JSON.stringify(rows);
+    if (key === lastDetail) return;
+    lastDetail = key;
+    $('game-detail').replaceChildren(...rows.map(([label, value]) => {
+      const row = element('p');
+      row.append(element('strong', '', label + '：'), value);
+      return row;
+    }));
   }
 
   function renderCharacters(status) {
@@ -94,11 +97,6 @@
       }
     }
     renderDetail(status);
-    if (lastImported !== null && status.imported_total > lastImported) {
-      // New results arrived: let the library page refresh its lamps.
-      document.dispatchEvent(new CustomEvent('game-results-imported', {detail: status}));
-    }
-    lastImported = status.imported_total;
     const catalogAt = status.catalog ? status.catalog.synced_at : null;
     if (lastCatalog !== undefined && catalogAt && catalogAt !== lastCatalog) {
       // The song list just changed (e.g. the first sync after choosing the game folder).
@@ -254,5 +252,10 @@
   }
 
   refresh();
-  setInterval(refresh, 4000);
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden') refresh();
+  }, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') refresh();
+  });
 })();
