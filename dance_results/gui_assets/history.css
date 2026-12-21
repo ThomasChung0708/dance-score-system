@@ -581,3 +581,30 @@
 
 .plays-row { cursor: pointer; }
 .plays-row:focus-within { background: var(--raised); }
+
+/* Show-all toggle, cross-page links and the deep-linked plays row. */
+#history-filter label.history-show-all {
+  flex-direction: row;
+  align-items: center;
+  align-self: center;
+}
+
+#history-filter .history-show-all input {
+  width: auto;
+}
+
+.record-library-link {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.song-play-count .page-link {
+  margin-left: 8px;
+}
+
+.plays-row[aria-current="true"] {
+  background: var(--raised);
+  outline: 1px solid var(--accent);
+}

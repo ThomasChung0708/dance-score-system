@@ -2,6 +2,7 @@
 (() => {
   const {$, element, api, localTime} = DanceCommon;
   let version = 0;
+  const wanted = new URLSearchParams(location.search).get('song_id');
   function row(song) {
     const tr = element('tr', 'record-row plays-row');
     if (song.song_id) tr.dataset.songId = song.song_id;
@@ -17,8 +18,14 @@
       return td;
     }
     cell('名次', 'plays-rank', song.rank);
-    cell('歌曲 / 歌手', 'record-song').append(title,
-      element('span', 'plays-artist', song.artist || '歌手未設定'));
+    const songCell = cell('歌曲 / 歌手', 'record-song');
+    songCell.append(title, element('span', 'plays-artist', song.artist || '歌手未設定'));
+    if (song.song_id) {
+      const library = element('a', 'record-library-link', '在歌曲庫看');
+      library.href = '/?song_id=' + song.song_id;
+      songCell.append(library);
+      if (String(song.song_id) === wanted) tr.setAttribute('aria-current', 'true');
+    }
     cell('總遊玩次數', 'plays-total', song.play_count);
     cell('最佳燈號', 'record-clear').append(DanceFX.lamp(song.best_lamp, {compact: true}));
     cell('BEST EX', 'plays-ex', song.best_ex_score ?? '—');
@@ -40,6 +47,7 @@
       $('plays-message').hidden = true;
       $('plays-count').textContent = '共 '+data.total+' 首已遊玩歌曲 · 顯示 '+data.songs.length+' 首';
       $('plays-rows').replaceChildren(...data.songs.map(row));
+      $('plays-rows').querySelector('[aria-current="true"]')?.scrollIntoView({block: 'center'});
       if (!data.songs.length) {
         const tr = element('tr', 'empty-records');
         const td = element('td', '', '尚無遊玩紀錄。保存第一筆成績後，排行會自動出現。');

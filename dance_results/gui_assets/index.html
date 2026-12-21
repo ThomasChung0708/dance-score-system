@@ -44,6 +44,13 @@
         <option value="FAILED">FAILED</option>
         <option value="UNPLAYED">NO PLAY</option>
       </select>
+      <fieldset class="lv-range">
+        <legend>LV</legend>
+        <input id="lv-min" type="number" min="0" max="9999" step="1" inputmode="numeric" placeholder="低" aria-label="LV 最低">
+        <span aria-hidden="true">～</span>
+        <input id="lv-max" type="number" min="0" max="9999" step="1" inputmode="numeric" placeholder="高" aria-label="LV 最高">
+      </fieldset>
+      <button id="random-song" type="button" title="從目前清單隨便抽一首歌">隨機選歌</button>
       <button id="clear-search" type="button">清除條件</button>
     </div>
     <div class="list-hint">歌名 <span>Pack / SongFolder</span></div><div id="song-list" role="list" aria-label="查詢結果"></div>

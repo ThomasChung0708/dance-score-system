@@ -24,10 +24,12 @@
 <option value="CLEAR">CLEAR</option>
 <option value="FAILED">FAILED</option>
 </select></label>
-<label>本人暱稱<input id="history-player" maxlength="64" placeholder="全部已保存暱稱"></label><button type="submit">查詢成績</button>
+<label>本人暱稱<input id="history-player" maxlength="64" placeholder="全部已保存暱稱"></label>
+<label class="history-show-all"><input id="history-show-all" type="checkbox">也顯示沒有進步的紀錄</label>
+<button type="submit">查詢成績</button>
 <button id="history-clear" type="button">清除條件</button>
 </form>
-<p id="history-play-count" class="song-play-count" aria-live="polite" hidden></p>
+<p id="history-play-count" class="song-play-count" aria-live="polite" hidden><span id="history-play-count-text"></span> <a id="history-library-link" class="page-link" href="/">看歌曲庫</a> <a id="history-plays-link" class="page-link" href="/plays">看遊玩次數</a></p>
 <div id="history-bests" class="history-bests"></div><div class="log-heading"><span class="eyebrow">遊玩紀錄</span><p id="history-count" class="history-note" aria-live="polite"></p></div>
 <p class="history-scroll-hint">左右捲動可查看完整成績</p>
 <div class="history-table-wrap"><table class="record-table"><thead><tr><th scope="col">遊玩日期 / Record</th><th scope="col">歌曲 / 難度</th><th scope="col">CLEAR STATUS</th><th scope="col">SCORE STATUS</th><th scope="col">P / C / B / M</th><th scope="col">本次更新</th><th scope="col">詳情</th></tr></thead><tbody id="history-rows"></tbody></table></div><div class="history-pager"><button id="history-prev" disabled>上一頁</button><button id="history-next" disabled>下一頁</button></div><p class="history-note sheet-footnote">依實際遊玩時間排列。當次燈號不等於歷史最佳；未知 MAX 不產生百分比。更新證據不足時不推測歷史突破。</p><div data-motion-slot></div></section>

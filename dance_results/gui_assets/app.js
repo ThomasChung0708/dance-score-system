@@ -1,7 +1,7 @@
 'use strict';
 const {$,element:node,api}=DanceCommon;
-const state={rootId:null,scanRootId:null,locationId:null,packId:null,category:'all',label:'全部歌曲',query:'',lamp:'',order:'asc',offset:0,total:0,limit:60,selectedId:null,song:null,packs:null,scanning:false,importing:false,canScan:false};
-let listRequest=null,detailRequest=null,searchTimer=null,scanTimer=null;
+const state={rootId:null,scanRootId:null,locationId:null,packId:null,category:'all',label:'全部歌曲',query:'',lamp:'',lvMin:'',lvMax:'',order:'asc',offset:0,total:0,limit:60,selectedId:null,song:null,packs:null,scanning:false,importing:false,canScan:false};
+let listRequest=null,detailRequest=null,searchTimer=null,lvTimer=null,scanTimer=null;
 let progressRefreshing=false,lastProgressRefresh=0,databasePath='';
 let pendingProgressUpdate = null, progressRefreshTimer = null, progressQueued = false;
 const EMPTY_LIBRARY='歌曲庫目前是空的：遊戲資料夾設定好之後，官方歌與外部歌會自動匯入。';
@@ -10,7 +10,45 @@ function message(value,type=''){const e=$('message');e.textContent=value;e.class
 function reportError(error){if(error.name!=='AbortError')message(error.message||'無法連接本機服務，請確認啟動視窗仍開啟。','error');}
 function dirty(){return [...document.querySelectorAll('.difficulty-card')].some(f=>f.dataset.dirty==='true');}
 function mayLeave(){return !dirty()||window.confirm('尚有未儲存的難度資料。要放棄這些變更嗎？');}
-function clearDetail(){if(detailRequest)detailRequest.abort();state.selectedId=null;state.song=null;$('details').replaceChildren(emptyDetail());}
+function clearDetail(){if(detailRequest)detailRequest.abort();state.selectedId=null;state.song=null;$('details').replaceChildren(emptyDetail());writeUrl();}
+// The address bar mirrors what is on screen, so any view can be bookmarked or linked from /stats.
+function writeUrl() {
+  const params = new URLSearchParams();
+  for (const [key, value] of [
+    ['q', state.query],
+    ['category', state.category === 'all' ? '' : state.category],
+    ['pack_id', state.packId],
+    ['location_id', state.locationId],
+    ['order', state.order === 'asc' ? '' : state.order],
+    ['lamp', state.lamp],
+    ['lv_min', state.lvMin],
+    ['lv_max', state.lvMax],
+    ['song_id', state.selectedId],
+  ]) {
+    if (value !== null && value !== '') params.set(key, value);
+  }
+  history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
+}
+function readUrl() {
+  const url = new URLSearchParams(location.search);
+  const id = key => {
+    const value = Number(url.get(key));
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  };
+  const level = key => /^\d{1,4}$/.test(url.get(key) || '') ? Number(url.get(key)) : '';
+  const option = (select, value) => [...$(select).options].some(o => o.value === value);
+  state.query = $('search').value = (url.get('q') || '').slice(0, 500);
+  if (['official', 'custom', 'unknown', 'recent'].includes(url.get('category'))) {
+    state.category = url.get('category');
+  }
+  state.packId = id('pack_id');
+  state.locationId = id('location_id');
+  if (option('sort', url.get('order'))) state.order = $('sort').value = url.get('order');
+  if (option('lamp-filter', url.get('lamp'))) state.lamp = $('lamp-filter').value = url.get('lamp');
+  state.lvMin = $('lv-min').value = level('lv_min');
+  state.lvMax = $('lv-max').value = level('lv_max');
+  return id('song_id');
+}
 function emptyDetail(){const e=node('div','empty-details');e.append(node('span','record-symbol','◎'),node('h2','','選擇一首歌曲'),node('p','','查看來源資訊，並設定遊戲內的 EASY、NORMAL、HARD。'),node('span','small-tag','未知 LV 與音符數顯示「未設定」'));return e;}
 // Sidebar: one tree. 全部 / Recent / 官方, then 自製歌曲 → song folders (遊戲 ADDON, StepMania…) → packs.
 // What is expanded is remembered per browser.
@@ -27,6 +65,7 @@ function navItem(label,count,{packId=null,category='all',locationId=null,depth=0
   }else row.append(node('span','nav-chevron-space'));
   const b=node('button','nav-item');b.type='button';
   const selected=state.packId===packId&&state.category===category&&state.locationId===locationId;
+  if(selected)state.label=label;
   b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected));b.title=label;
   b.append(node('span','nav-label',label),node('span','nav-count',typeof count==='number'?count.toLocaleString():count));
   b.addEventListener('click',()=>{if(!mayLeave())return;clearDetail();state.packId=packId;state.category=category;state.locationId=locationId;state.label=label;state.offset=0;renderPacks();loadSongs().catch(reportError);});
@@ -60,15 +99,23 @@ function renderPacks(){
   $('totals').replaceChildren(node('strong','',data.pack_count.toLocaleString()),document.createTextNode(' Packs'),node('strong','',data.song_count.toLocaleString()),document.createTextNode(' Songs'),node('strong','',data.source_count.toLocaleString()),document.createTextNode(' Sources'));
 }
 async function loadPacks(){const rootId=state.rootId;const data=await api('/api/packs'+(rootId?'?root_id='+rootId:''));if(rootId!==state.rootId)return;state.packs=data;renderPacks();}
-async function loadSongs(){
-  if(state.category==='recent')return loadRecent();
-  if(listRequest)listRequest.abort();const request=new AbortController();listRequest=request;
-  $('search').disabled=false;$('sort').disabled=false;$('lamp-filter').disabled=false;$('list-title').textContent=state.label;$('song-list').setAttribute('aria-busy','true');if(!$('song-list').children.length)$('song-list').replaceChildren(node('p','list-empty','正在查詢歌曲…'));
+function songParams(){
   const params=new URLSearchParams({q:state.query,category:state.category,order:state.order,offset:state.offset,limit:state.limit});const scope=state.locationId||state.rootId;if(scope)params.set('root_id',scope);
   if(state.packId!==null)params.set('pack_id',state.packId);
   if (state.lamp) params.set('lamp', state.lamp);
+  if (state.lvMin !== '') params.set('lv_min', state.lvMin);
+  if (state.lvMax !== '') params.set('lv_max', state.lvMax);
+  return params;
+}
+function setFiltersDisabled(disabled) {
+  for (const id of ['search', 'sort', 'lamp-filter', 'lv-min', 'lv-max', 'random-song']) $(id).disabled = disabled;
+}
+async function loadSongs(){
+  if(state.category==='recent')return loadRecent();
+  if(listRequest)listRequest.abort();const request=new AbortController();listRequest=request;writeUrl();
+  setFiltersDisabled(false);$('list-title').textContent=state.label;$('song-list').setAttribute('aria-busy','true');if(!$('song-list').children.length)$('song-list').replaceChildren(node('p','list-empty','正在查詢歌曲…'));
   try{
-    const data=await api('/api/songs?'+params,undefined,request.signal);if(listRequest!==request)return;
+    const data=await api('/api/songs?'+songParams(),undefined,request.signal);if(listRequest!==request)return;
     state.total=data.total;$('result-count').textContent='共 '+data.total.toLocaleString()+' 首歌曲';const list=$('song-list');list.replaceChildren();
     if(!data.songs.length)list.append(node('p','list-empty',state.category==='official'?'官方歌曲尚未匯入。\n沒有推測或套用官方歌曲分類。':'沒有符合條件的歌曲。\n可以換個歌名、Pack 或資料夾搜尋。'));
     for(const song of data.songs){
@@ -141,7 +188,58 @@ function buildProgressPanel(song,update=null){
   const summary=live&&!seen?update.update_summary:null;
   const card=DanceFX.chartProgress(p,{songId:song.song_id,upgrade:!!summary?.lamp&&p.best_lamp_record_id===update?.record_id,scoreHighlight:!!summary?.score&&p.best_score_record?.record_id===update?.record_id});cards.push(card);scores.append(card);const o=node('option','',p.difficulty);o.value=p.difficulty;choice.append(o);
   if(summary)try{sessionStorage.setItem('dance-progress-fx:'+key,'1');}catch(_e){}
- }if(update?.song_id===song.song_id&&['EASY','NORMAL','HARD'].includes(update.difficulty))choice.value=update.difficulty;const show=()=>{for(const c of cards)c.hidden=c.dataset.difficulty!==choice.value;};choice.addEventListener('change',show);show();return scores;
+ }if(update?.song_id===song.song_id&&['EASY','NORMAL','HARD'].includes(update.difficulty))choice.value=update.difficulty;const show=()=>{for(const c of cards)c.hidden=c.dataset.difficulty!==choice.value;};const line=node('div','progress-line-slot');scores.append(line);
+ const showLine=()=>{const p=song.progress?.find(c=>c.difficulty===choice.value);line.replaceChildren(...(p?.record_count>1?[progressLine(song.song_id,p.difficulty)]:[]));};
+ choice.addEventListener('change',show);choice.addEventListener('change',showLine);show();showLine();return scores;
+}
+// Zero-dependency inline SVG: EX score of each saved play, oldest on the left.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgNode(tag, attributes) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attributes)) n.setAttribute(key, value);
+  return n;
+}
+function progressLinePoints(scores, width, height, pad) {
+  const low = Math.min(...scores), high = Math.max(...scores), span = high - low || 1;
+  const step = (width - 2 * pad) / Math.max(scores.length - 1, 1);
+  return scores.map((score, i) => [
+    +(pad + i * step).toFixed(1),
+    +(height - pad - (score - low) * (height - 2 * pad) / span).toFixed(1),
+  ]);
+}
+function progressLine(songId, difficulty) {
+  const figure = node('figure', 'progress-line');
+  const caption = node('figcaption', 'progress-note', '分數變化載入中…');
+  figure.append(caption);
+  // shortcut: plots the first 100 plays (API page cap); page through if a chart passes 100 plays.
+  const args = new URLSearchParams({song_id: songId, difficulty, order: 'asc', offset: 0, limit: 100});
+  api('/api/progress-history?' + args).then(data => {
+    const plays = data.records.filter(r => Number.isFinite(r.ex_score));
+    if (plays.length < 2) {
+      caption.textContent = '分數變化：要玩兩次以上才畫得出線。';
+      return;
+    }
+    const scores = plays.map(r => r.ex_score), points = progressLinePoints(scores, 280, 80, 8);
+    const low = Math.min(...scores), high = Math.max(...scores);
+    const summary = difficulty + ' 分數變化：' + plays.length + ' 次，第一次 ' + scores[0] +
+      '，最近 ' + scores.at(-1) + '，最高 ' + high;
+    const chart = svgNode('svg', {viewBox: '0 0 280 80', width: '100%', role: 'img', 'aria-label': summary});
+    chart.append(
+      svgNode('polyline', {points: points.map(p => p.join(',')).join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 2}),
+      ...points.map(([x, y], i) => {
+        const dot = svgNode('circle', {cx: x, cy: y, r: 3, fill: 'currentColor'});
+        const title = svgNode('title', {});
+        title.textContent = '第 ' + (i + 1) + ' 次 · EX ' + scores[i] + ' · Record #' + plays[i].record_id;
+        dot.append(title);
+        return dot;
+      }),
+    );
+    caption.textContent = summary + '（最低 ' + low + '）';
+    figure.prepend(chart);
+  }).catch(error => {
+    caption.textContent = '分數變化無法載入：' + error.message;
+  });
+  return figure;
 }
 function playCountSummary(song) {
   const breakdown = ['EASY', 'NORMAL', 'HARD', 'UNKNOWN'].filter(label => song.play_counts?.[label])
@@ -152,6 +250,13 @@ function renderDetail(song,update=null){
   const target=$('details');target.replaceChildren();const top=node('div','detail-top'),reload=node('button','','重新載入');reload.type='button';reload.setAttribute('aria-label','重新載入歌曲資訊');reload.addEventListener('click',()=>{if(mayLeave())selectSong(song.song_id,true).catch(reportError);});top.append(node('span','eyebrow','SONG DETAILS'),reload);
   target.append(top,node('h2','detail-title',song.display_title),node('p','artist-list',song.artists.length?song.artists.join(' / '):'Artist 未設定'));
   target.append(node('p','song-play-count detail-play-count',playCountSummary(song)));
+  const links = node('p', 'detail-links');
+  for (const [label, path] of [['看歷史成績', '/history'], ['看遊玩次數', '/plays']]) {
+    const link = node('a', 'page-link', label);
+    link.href = path + '?song_id=' + song.song_id;
+    links.append(link);
+  }
+  target.append(links);
   const meta=node('dl','metadata');metadataLine(meta,'Song ID',song.song_id);metadataLine(meta,'Pack',song.official?'不適用 · 熱舞官方譜面':(song.pack_name||'未歸類'));metadataLine(meta,'SongFolder',song.official?'不適用':song.folder_name);metadataLine(meta,'來源格式',song.official?'官方 CSV':song.formats.map(f=>f.toUpperCase()).join(' / '));
   if(song.official){metadataLine(meta,'fileId',song.official.file_id);metadataLine(meta,'mode',song.official.mode);metadataLine(meta,'BPM',song.official.bpm_raw);metadataLine(meta,'gn',song.official.gn);}
   if(song.latest_title!==song.saved_title&&song.saved_title)metadataLine(meta,'顯示名稱','沿用上次可確認名稱；原始候選保留於來源資訊');target.append(meta,node('div','full-path',song.official?'來源 CSV：'+song.official.source_name+' · 記錄 '+song.official.csv_record_number:song.original_path));
@@ -178,7 +283,7 @@ function renderDetail(song,update=null){
 async function selectSong(id,force=false,update=null){
   if(!force&&id===state.selectedId&&state.song)return;if(!force&&!mayLeave())return;
   if(detailRequest)detailRequest.abort();const request=new AbortController();detailRequest=request;
-  const same=id===state.selectedId;state.selectedId=id;state.song=null;const rootId=state.rootId;if(!same)$('details').replaceChildren(node('p','list-empty','載入歌曲資訊…'));else $('details').classList.add('refreshing');
+  const same=id===state.selectedId;state.selectedId=id;state.song=null;writeUrl();const rootId=state.rootId;if(!same)$('details').replaceChildren(node('p','list-empty','載入歌曲資訊…'));else $('details').classList.add('refreshing');
   for(const row of document.querySelectorAll('.song-row'))row.classList.toggle('selected',Number(row.dataset.songId)===id);
   try{const song=await api('/api/songs/'+id+(rootId?'?root_id='+rootId:''),undefined,request.signal);if(state.selectedId!==id||state.rootId!==rootId)return;state.song=song;renderDetail(song,update);$('details').classList.remove('refreshing');}
   catch(error){$('details').classList.remove('refreshing');if(error.name!=='AbortError'&&state.selectedId===id){$('details').replaceChildren(node('p','list-empty',error.message));throw error;}}
@@ -202,6 +307,7 @@ $('search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=
 $('clear-search').addEventListener('click', () => {
   if (!mayLeave()) return;
   clearTimeout(searchTimer);
+  clearTimeout(lvTimer);
   clearDetail();
   Object.assign(state, {
     rootId: null,
@@ -214,21 +320,44 @@ $('clear-search').addEventListener('click', () => {
     order: 'asc',
     offset: 0,
   });
+  state.lvMin = state.lvMax = '';
   $('search').value = '';
   $('sort').value = 'asc';
   $('lamp-filter').value = '';
-  history.replaceState(null, '', location.pathname);
+  $('lv-min').value = $('lv-max').value = '';
   Promise.all([loadPacks(), loadSongs()]).catch(reportError);
 });
 $('sort').addEventListener('change',()=>{state.order=$('sort').value;state.offset=0;loadSongs().catch(reportError);});
 $('lamp-filter').addEventListener('change', () => {
   state.lamp = $('lamp-filter').value;
   state.offset = 0;
-  const params = new URLSearchParams(location.search);
-  if (state.lamp) params.set('lamp', state.lamp);
-  else params.delete('lamp');
-  history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
   loadSongs().catch(reportError);
+});
+for (const id of ['lv-min', 'lv-max']) {
+  $(id).addEventListener('input', () => {
+    clearTimeout(lvTimer);
+    lvTimer = setTimeout(() => {
+      const value = $(id).value;
+      state[id === 'lv-min' ? 'lvMin' : 'lvMax'] = /^\d{1,4}$/.test(value) ? Number(value) : '';
+      state.offset = 0;
+      loadSongs().catch(reportError);
+    }, 160);
+  });
+}
+$('random-song').addEventListener('click', async () => {
+  if (!state.total) {
+    message('目前沒有歌可以抽，換個條件試試。');
+    return;
+  }
+  try {
+    const params = songParams();
+    params.set('offset', Math.floor(Math.random() * state.total));
+    params.set('limit', 1);
+    const data = await api('/api/songs?' + params);
+    if (data.songs.length) await selectSong(data.songs[0].song_id);
+  } catch (error) {
+    reportError(error);
+  }
 });
 $('previous').addEventListener('click',()=>{state.offset=Math.max(0,state.offset-state.limit);loadSongs().catch(reportError);});
 $('next').addEventListener('click',()=>{state.offset+=state.limit;loadSongs().catch(reportError);});
@@ -241,16 +370,12 @@ $('scan-button').addEventListener('click',async()=>{if(!mayLeave())return;try{me
   await api('/api/scan',{root_id:state.scanRootId});await pollScan();}catch(error){setScanning(false);reportError(error);}});
 window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
 async function start(){
-  const requestedLamp = new URLSearchParams(location.search).get('lamp');
-  if ([...$('lamp-filter').options].some(option => option.value === requestedLamp)) {
-    state.lamp = requestedLamp;
-    $('lamp-filter').value = requestedLamp;
-  }
+  const requested = readUrl();
   const bootstrap=await api('/api/bootstrap');databasePath=bootstrap.database;$('database-path').textContent=bootstrap.database;$('database-path').title=bootstrap.database;
   setupRoots(bootstrap.roots);
   if(!bootstrap.roots.length){$('totals').textContent='歌曲庫是空的';message(EMPTY_LIBRARY);return;}
-  await Promise.all([loadPacks(),loadSongs()]);
-  const requested=Number(new URLSearchParams(location.search).get('song_id'));if(Number.isSafeInteger(requested)&&requested>0)await selectSong(requested);
+  await loadPacks();await loadSongs();
+  if(requested)await selectSong(requested);
   const scan=await api('/api/scan');if(scan.status==='running')await pollScan();
   if (pendingProgressUpdate) await refreshProgress();
 }
@@ -337,7 +462,7 @@ window.addEventListener('focus',()=>{if(Date.now()-lastProgressRefresh>15000)ref
 
 async function loadRecent(){
  if(listRequest)listRequest.abort();const request=new AbortController();listRequest=request;
- $('search').disabled=true;$('sort').disabled=true;$('lamp-filter').disabled=true;$('list-title').textContent='Recent Update';$('song-list').setAttribute('aria-busy','true');
+ writeUrl();setFiltersDisabled(true);$('list-title').textContent='Recent Update';$('song-list').setAttribute('aria-busy','true');
  try{const data=await api('/api/recent-updates',undefined,request.signal);if(listRequest!==request)return;
  const list=$('song-list');list.replaceChildren();$('result-count').textContent=data.updates.length+' 個 My Best 更新';
  if(!data.updates.length)list.append(node('p','list-empty','尚無可驗證的 My Best 刷新。下載、匯入、一般遊玩、待確認或基準衝突不會建立更新。'));
