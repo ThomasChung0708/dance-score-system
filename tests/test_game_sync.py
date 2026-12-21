@@ -52,7 +52,7 @@ def _path(value: str, relative: bool = True) -> bytes:
 
 
 def cache_bytes(roots, folders, version=35) -> bytes:
-    """Same layout as ExternalScanCache.Write in the game (v35/v36)."""
+    """Same layout as ExternalScanCache.Write in the game (v35/v36/v37)."""
     out = bytearray(struct.pack('<Ii', 0x53444F43, version))
     out += _s('parse') + _s('diff') + struct.pack('<i', len(roots))
     for root in roots:
@@ -174,7 +174,7 @@ def external_line(fixture, **changes):
 
 class SongCacheTests(unittest.TestCase):
     def test_reads_every_song_with_its_folder_and_charts(self):
-        for version in (35, 36):
+        for version in (35, 36, 37):
             with self.subTest(version=version):
                 cache = song_cache.parse(cache_bytes(['C:\\Songs'], [
                     (0, '\\Pack\\Song', 'Pack', [
@@ -197,11 +197,25 @@ class SongCacheTests(unittest.TestCase):
                 self.assertEqual(['x.gn', 'y.gn'], [s.song_key for s in cache.songs[1:]])
 
     def test_refuses_an_unknown_version_instead_of_guessing(self):
-        with self.assertRaisesRegex(song_cache.CacheFormatError, '版本 37'):
-            song_cache.parse(cache_bytes(['C:\\Songs'], [], version=37))
+        with self.assertRaisesRegex(song_cache.CacheFormatError, '遊戲已更新.*版本 38.*請更新 DanceScore'):
+            song_cache.parse(cache_bytes(['C:\\Songs'], [], version=38))
+
+    def test_reads_a_real_v37_cache_trimmed_to_one_folder(self):
+        # Bytes cut from a game-written v37 cache; only the root was replaced with C:\\Songs.
+        cache = song_cache.read(Path(__file__).parent / 'fixtures' / 'song_cache_v37.bin')
+        self.assertEqual(37, cache.version)
+        self.assertEqual(['C:\\Songs'], cache.roots)
+        [song] = cache.songs
+        self.assertEqual('C:\\Songs\\Alice 4th complete step\\agony', song.folder)
+        self.assertEqual(('agony', 'KOTOKO', 2), (song.title, song.artist, song.format))
+        self.assertEqual(
+            [(0, 5, 226), (1, 6, 317), (2, 20, 964)],
+            [(c.slot, c.level, c.notes) for c in song.charts],
+        )
+        self.assertEqual('C:\\Songs\\Alice 4th complete step\\agony\\agony.sm', song.charts[0].file)
 
     def test_refuses_other_files_and_truncated_or_padded_data(self):
-        for version in (35, 36):
+        for version in (35, 36, 37):
             good = cache_bytes(['C:\\Songs'], [(0, '\\P\\S', 'P', [
                 {'key': '', 'title': 'A', 'artist': '', 'pack_id': '', 'charts': [(0, 1, 10)]}])], version=version)
             for broken in (b'{"songs":[]}', good[:-3], good + b'\x00'):
@@ -719,7 +733,7 @@ class GameSyncTests(unittest.TestCase):
     def test_unsupported_cache_version_fails_fast_backs_off_and_stops_rewriting_state(self):
         from dance_results import game_sync
 
-        self.fixture.write_cache([], version=37)
+        self.fixture.write_cache([], version=38)
         sync_official_calls = 0
         db_write_calls = 0
         cache_read_calls = 0
@@ -761,7 +775,7 @@ class GameSyncTests(unittest.TestCase):
             third = self.fixture.sync.run_once()
 
         self.assertEqual('watching', first['state'])
-        self.assertIn('版本 37', first['last_error'] or '')
+        self.assertIn('版本 38', first['last_error'] or '')
         self.assertEqual(first['last_error'], second['last_error'])
         self.assertEqual(first['last_error'], third['last_error'])
         self.assertEqual(0, sync_official_calls)
@@ -770,7 +784,7 @@ class GameSyncTests(unittest.TestCase):
         self.assertLessEqual(state_write_calls, 1)
 
     def test_sync_now_clears_cached_catalog_failure_and_retries(self):
-        self.fixture.write_cache([], version=37)
+        self.fixture.write_cache([], version=38)
         cache_read_calls = 0
         db_write_calls = 0
         real_cache_read = song_cache.read
@@ -795,7 +809,7 @@ class GameSyncTests(unittest.TestCase):
             manual = self.fixture.sync.sync_now()
             after_manual = self.fixture.sync.run_once()
 
-        self.assertIn('版本 37', first['last_error'] or '')
+        self.assertIn('版本 38', first['last_error'] or '')
         self.assertEqual(first['last_error'], manual['last_error'])
         self.assertEqual(first['last_error'], after_manual['last_error'])
         self.assertEqual(2, cache_read_calls)
@@ -804,9 +818,9 @@ class GameSyncTests(unittest.TestCase):
     def test_updating_cache_to_v36_recovers_and_idle_ticks_skip_writes(self):
         from dance_results import game_sync
 
-        self.fixture.write_cache([], version=37)
+        self.fixture.write_cache([], version=38)
         failed = self.fixture.sync.run_once()
-        self.assertIn('版本 37', failed['last_error'] or '')
+        self.assertIn('版本 38', failed['last_error'] or '')
 
         cache_path = self.fixture.data / 'CACHE' / 'external_song_cache.json'
         self.fixture.write_cache([

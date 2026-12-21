@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MAGIC = 0x53444F43
-SUPPORTED_VERSIONS = (35, 36)
+# v36 and v37 only bumped the version; the byte layout is the same as v35.
+SUPPORTED_VERSIONS = (35, 36, 37)
 MAX_CACHE_BYTES = 256 * 1024 * 1024
 
 FORMAT_NAMES = {
@@ -143,8 +144,9 @@ def parse(data: bytes) -> SongCache:
     version = reader.i32()
     if version not in SUPPORTED_VERSIONS:
         raise CacheFormatError(
-            f'歌曲快取版本 {version} 尚未支援（支援：{", ".join(map(str, SUPPORTED_VERSIONS))}）；'
-            '請更新成績工具。'
+            f'遊戲已更新，歌曲快取改成版本 {version}，'
+            f'這版 DanceScore 只看得懂 {", ".join(map(str, SUPPORTED_VERSIONS))}；'
+            '請更新 DanceScore 後再同步歌單（成績照常匯入）。'
         )
     reader.string()  # parse key
     reader.string()  # difficulty key
