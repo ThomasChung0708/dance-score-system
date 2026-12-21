@@ -124,6 +124,40 @@ def song_payload(song: SongEntry) -> str:
     return json_text(data)
 
 
+def scan_run_summary(report: ScanReport, complete: bool) -> dict[str, Any]:
+    return {
+        "root": report.root,
+        "started_at": report.started_at,
+        "finished_at": report.finished_at,
+        "cancelled": report.cancelled,
+        "complete_scan": complete,
+        "summary": {
+            "source_file_count": len(report.files),
+            "song_folder_count": len(report.songs),
+            "source_status_counts": {
+                status: sum(file.status == status for file in report.files)
+                for status in ("ok", "partial", "failed")
+            },
+            "song_status_counts": {
+                status: sum(song.status == status for song in report.songs)
+                for status in ("ok", "partial", "failed")
+            },
+            "title_conflict_count": sum(
+                any(diag.code == "SONG_TITLE_CONFLICT" for diag in song.diagnostics)
+                for song in report.songs
+            ),
+            "mixed_format_count": sum(
+                song.format_status == "mixed" for song in report.songs
+            ),
+            "auxiliary_file_count": len(report.auxiliary_files),
+        },
+        "changes": dict(report.database["changes"]) if report.database else {},
+        "totals": dict(report.database["totals"]) if report.database else {},
+        "diagnostic_count": len(report.diagnostics),
+        "deferred_folder_count": len(report.deferred_folders),
+    }
+
+
 def folder_is_covered(folder: Path, scopes: list[Path], root: Path) -> bool:
     """Match the scanner's nonrecursive Song directory boundary, not string prefixes."""
     for scope in scopes:
@@ -405,7 +439,10 @@ class LibraryDatabase:
                 'SELECT pack_id FROM packs WHERE root_id=?',(root_id,)))
             report.database = {"path": str(self.path), "root_id": root_id, "scan_id": scan_id,
                                "mode": "sync", "complete_scan": complete, "changes": stats, "totals": self.totals(root_id)}
-            db.execute("UPDATE scan_runs SET report_json=? WHERE scan_id=?", (json_text(report.to_dict()), scan_id))
+            db.execute(
+                "UPDATE scan_runs SET report_json=? WHERE scan_id=?",
+                (json_text(scan_run_summary(report, complete)), scan_id),
+            )
             db.commit()
             return report.database
         except BaseException:

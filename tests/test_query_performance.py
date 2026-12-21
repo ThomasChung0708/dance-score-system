@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dance_results.achievements import best_lamps_for_songs, progress_for_songs, song_result_progress
+from dance_results.achievements import best_lamps_for_songs, progress_for_songs
 from dance_results.database import LibraryDatabase
 from dance_results.library_service import LibraryService
 from dance_results.submissions import SubmissionService
@@ -396,8 +396,36 @@ class QueryPerformanceTests(unittest.TestCase):
 
             sid51 = self.meta['song_ids'][50]
             song51 = {p['difficulty']: p for p in batched[sid51]}
-            for label in ('EASY', 'NORMAL', 'HARD'):
-                self.assertEqual(song51[label], song_result_progress(db, sid51, label))
+            self.assertIsNone(song51['EASY']['difficulty_id'])
+            self.assertEqual(song51['EASY']['best_lamp'], 'UNPLAYED')
+            self.assertIsNone(song51['EASY']['best_ex_score'])
+            self.assertEqual(song51['EASY']['record_count'], 0)
+            self.assertEqual(song51['EASY']['completed_count'], 0)
+
+            self.assertIsNone(song51['NORMAL']['difficulty_id'])
+            self.assertEqual(song51['NORMAL']['best_lamp'], 'AC')
+            self.assertEqual(song51['NORMAL']['best_ex_score'], 390)
+            self.assertEqual(song51['NORMAL']['record_count'], 1)
+            self.assertEqual(song51['NORMAL']['completed_count'], 1)
+            self.assertFalse(song51['NORMAL']['comparison_paused'])
+            self.assertEqual(song51['NORMAL']['comparison_basis_notes'], 200)
+            self.assertEqual(
+                song51['NORMAL']['best_lamp_record_id'],
+                song51['NORMAL']['best_lamp_record']['record_id'],
+            )
+            self.assertEqual(song51['NORMAL']['last_update']['kind'], 'DOUBLE_UPDATE')
+
+            self.assertIsNone(song51['HARD']['difficulty_id'])
+            self.assertEqual(song51['HARD']['best_lamp'], 'ACP')
+            self.assertEqual(song51['HARD']['best_ex_score'], 600)
+            self.assertEqual(song51['HARD']['record_count'], 3)
+            self.assertEqual(song51['HARD']['completed_count'], 3)
+            self.assertFalse(song51['HARD']['comparison_paused'])
+            self.assertEqual(song51['HARD']['comparison_basis_notes'], 300)
+            self.assertEqual(song51['HARD']['latest_record']['ex_score'], 600)
+            self.assertEqual(song51['HARD']['best_score_record']['ex_score'], 600)
+            self.assertEqual(song51['HARD']['best_lamp_record']['lamp_status'], 'ACP')
+            self.assertEqual(song51['HARD']['last_update']['kind'], 'DOUBLE_UPDATE')
 
     def test_history_batch_matches_detail_and_filters(self):
         submissions = SubmissionService(LibraryService(self.db_path), None)

@@ -130,25 +130,6 @@ class SubmissionService:
         )
 
     @staticmethod
-    def _update_summary(db, record_id):
-        """Use the saved evidence and EX eligibility without loading full details."""
-        from .bests_policy import VERIFIED_EX
-        from .performance import update_summary
-
-        row = db.execute(
-            'SELECT r.ex_score,r.lamp_status,r.evidence_json,('
-            + VERIFIED_EX + ') AS eligible FROM play_records r WHERE r.record_id=?',
-            (record_id,),
-        ).fetchone()
-        if row is None:
-            raise LibraryError('找不到成績。', 404)
-        record = dict(row)
-        evidence = json.loads(record.pop('evidence_json'))
-        return update_summary(
-            record, evidence.get('achievement_feedback'), eligible=bool(record['eligible']),
-        )
-
-    @staticmethod
     def _records(db, record_ids, *, include_evidence=True):
         if not record_ids:
             return []

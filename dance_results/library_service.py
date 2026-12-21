@@ -130,8 +130,7 @@ class LibraryService:
                 r.pop('payload_json')
         for r in rows:
             r['display_is_saved']=bool(r['saved_title'] and r['saved_title']!=r['latest_title'])
-            # Downloads from multiplayer rooms (connect) are ordinary custom songs in the list; the pack
-            # type stays in the database for the OCR monitor, which still tracks those downloads.
+            # Downloads from multiplayer rooms (connect) are ordinary custom songs in the list.
             r['category']=r['source_type']
             r['_title_candidates'] = [
                 r['display_title'], r['saved_title'] or '', *extra[r['song_id']],
