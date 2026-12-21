@@ -991,6 +991,58 @@ dialog h2 {
   font-weight: 500;
 }
 
+.game-dir-row {
+  display: flex;
+  gap: 8px;
+}
+
+.game-dir-row #game-dir {
+  flex: 1;
+  min-width: 0;
+}
+
+.game-skipped {
+  margin-top: 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.game-skipped h3 {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+
+.game-skipped ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.game-skipped li {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  line-height: 1.6;
+}
+
+.game-skipped-meta,
+.game-skipped-reason {
+  display: block;
+  color: var(--muted);
+}
+
+.game-skipped-reason {
+  color: var(--red);
+}
+
+.game-report {
+  width: 100%;
+  min-height: 120px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
 #game-character {
   width: 100%;
   margin-bottom: 4px;

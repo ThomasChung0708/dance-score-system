@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from dance_results import app_paths, song_cache
+from dance_results import app_paths, game_sync, song_cache
 from dance_results.database import LibraryDatabase
 from dance_results.game_folder import GameFolderError, character_results, resolve
 from dance_results.game_sync import (
@@ -393,6 +394,22 @@ class GameSyncTests(unittest.TestCase):
         self.assertEqual(10, len(backups))
         self.assertEqual(set(created[-10:]), set(backups))
         self.assertEqual(12, len(self.fixture.records()))
+
+    def test_passes_that_write_nothing_take_no_backup(self):
+        directory = self.fixture.database.parent / 'backups'
+        self.fixture.write_csv([])
+        self.fixture.sync.run_once(retry_catalog=True)
+        self.fixture.append(official_line(), {**external_line(self.fixture), 'failed': False})
+        for _ in range(3):
+            status = self.fixture.sync.run_once()
+            self.fixture.sync.rescan()
+            self.fixture.sync.retry_rejected()
+        self.assertEqual((1, 1), (len(status['pending']), len(status['rejected'])))
+        self.assertEqual([], list(directory.glob('*.pre-game-sync.*.sqlite3')))
+        self.fixture.write_csv([k_row()])
+        self.fixture.sync.run_once(retry_catalog=True)
+        self.assertEqual(1, len(list(directory.glob('*.pre-game-sync.*.sqlite3'))))
+        self.assertEqual(1, len(self.fixture.records()))
 
     def test_unlink_error_is_logged_without_failing_committed_sync(self):
         directory = self.fixture.database.parent / 'backups'
@@ -892,6 +909,136 @@ class GameSyncTests(unittest.TestCase):
             retried = self.fixture.sync.run_once()
         self.assertIsNotNone(retried['last_error'])
         self.assertEqual(1, csv_read_calls)
+
+
+class SkippedRecordTests(unittest.TestCase):
+    """Skipped lines can be seen, reported without private data, and read again from the start."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.fixture = GameFixture(Path(self.temp.name))
+        # The real case: an online song whose judgements are one short of the chart.
+        self.short = official_line(perfect=734, maxCombo=700, at='2026-11-17T18:19:14Z')
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_a_skipped_line_keeps_song_time_chart_and_judgements(self):
+        self.fixture.append(self.short)
+        [item] = self.fixture.sync.run_once()['rejected']
+        self.assertEqual(
+            {'title': 'Silly-Go-Round', 'at': '2026-11-17T18:19:14Z', 'difficulty': 'HARD', 'level': 18,
+             'grade': 'A++', 'perfect': 734, 'cool': 12, 'bad': 0, 'miss': 0, 'max_combo': 700,
+             'chart_judged': 747, 'failed': False, 'online': True, 'offset': 0},
+            {k: v for k, v in item.items() if k not in ('file', 'reason')},
+        )
+        self.assertIn('746', item['reason'])
+        self.assertNotIn('player', item)
+        # Retrying a line that still cannot be saved keeps its details.
+        self.fixture.sync.retry_rejected()
+        self.assertEqual('Silly-Go-Round', self.fixture.sync.status()['rejected'][0]['title'])
+
+    def test_unreadable_lines_are_listed_without_details(self):
+        self.fixture.append('{not json')
+        [item] = self.fixture.sync.run_once()['rejected']
+        self.assertEqual({'file', 'offset', 'reason'}, set(item))
+
+    def test_rescan_finds_silently_skipped_lines_and_never_duplicates_plays(self):
+        self.fixture.append(official_line(), self.short, official_line(at='2026-11-17T13:00:00Z'))
+        self.fixture.sync.run_once()
+        # Before rejected lines were kept, the skipped line left no trace in game-sync.json.
+        state = json.loads(self.fixture.sync.state_path.read_text(encoding='utf-8'))
+        state['rejected'] = []
+        self.fixture.sync.state_path.write_text(json.dumps(state), encoding='utf-8')
+        self.fixture.sync = GameSync(self.fixture.database, self.fixture.database.parent)
+        self.assertEqual([], self.fixture.sync.run_once()['rejected'])
+        for _ in range(2):
+            status = self.fixture.sync.rescan()
+            self.assertEqual(2, len(self.fixture.records()))
+            self.assertEqual({'imported': 0, 'rejected': 1}, {k: status['last_run'][k] for k in ('imported', 'rejected')})
+            self.assertEqual([len(json.dumps(official_line(), ensure_ascii=False).encode()) + 1],
+                             [item['offset'] for item in status['rejected']])
+
+    def test_rescan_saves_a_line_the_state_had_already_passed(self):
+        self.fixture.sync.run_once()
+        self.fixture.append(official_line())
+        results = self.fixture.character / 'results.jsonl'
+        state = json.loads(self.fixture.sync.state_path.read_text(encoding='utf-8'))
+        state['files'] = {str(results): {'offset': results.stat().st_size}}
+        self.fixture.sync.state_path.write_text(json.dumps(state), encoding='utf-8')
+        self.assertEqual(0, self.fixture.sync.run_once()['last_run']['imported'])
+        self.assertEqual(1, self.fixture.sync.rescan()['last_run']['imported'])
+        self.assertEqual(0, self.fixture.sync.rescan()['last_run']['imported'])
+        self.assertEqual(1, len(self.fixture.records()))
+
+    def test_report_has_the_details_but_no_paths_or_names(self):
+        self.fixture.append(self.short)
+        sync = self.fixture.sync
+        sync.run_once()
+        sync._set(last_error=f"讀不到 '{self.fixture.character / 'results.jsonl'}' (Eithwa)")
+        text = sync.report()
+        self.assertIn('Silly-Go-Round', text)
+        self.assertIn('HARD LV18', text)
+        self.assertIn('判定 P734 C12 B0 M0 = 746 / 整首 747', text)
+        self.assertIn('連線', text)
+        self.assertIn('746', text)
+        for private in (self.temp.name, str(self.fixture.game), 'Eithwa', 'acc/656974687761', 'elsewhere', str(Path.home())):
+            self.assertNotIn(private.lower(), text.lower(), private)
+
+    def test_http_routes_report_rescan_and_pick_folder(self):
+        from urllib.request import Request, urlopen
+        from dance_results.gui import create_server
+
+        self.fixture.append(self.short)
+        self.fixture.sync.run_once()
+        server = create_server(self.fixture.database, game_sync=False)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def post(route):
+            request = Request(
+                f'http://127.0.0.1:{server.server_port}{route}', data=b'{}',
+                headers={'X-Dance-Token': server.session_token, 'Content-Type': 'application/json'},
+            )
+            with urlopen(request, timeout=10) as response:
+                return json.loads(response.read())
+
+        try:
+            self.assertIn('Silly-Go-Round', post('/api/game/report')['text'])
+            self.assertEqual(1, len(post('/api/game/rescan')['rejected']))
+            with patch('dance_results.gui.pick_folder', return_value=str(self.fixture.game)) as picker:
+                self.assertEqual({'game_dir': str(self.fixture.game)}, post('/api/game/pick-folder'))
+            picker.assert_called_once_with(str(self.fixture.game))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+class FolderPickerTests(unittest.TestCase):
+    def run_picker(self, *, returncode=0, stdout=b''):
+        result = subprocess.CompletedProcess([], returncode, stdout, b'')
+        with patch('dance_results.game_sync.sys.platform', 'win32'), \
+                patch('dance_results.game_sync.subprocess.run', return_value=result) as run:
+            return game_sync.pick_folder("D:\\it's; $(evil)"), run
+
+    def test_the_chosen_folder_comes_back_and_text_never_enters_the_command(self):
+        picked, run = self.run_picker(stdout='D:\\熱舞 v2\r\n'.encode('utf-8'))
+        self.assertEqual('D:\\熱舞 v2', picked)
+        command = run.call_args.args[0]
+        self.assertTrue(command[0].lower().endswith('powershell.exe'))
+        self.assertNotIn('evil', ' '.join(command))
+        self.assertEqual("D:\\it's; $(evil)", run.call_args.kwargs['env']['DANCE_PICK_START'])
+
+    def test_cancel_returns_none_and_a_broken_powershell_says_paste_instead(self):
+        self.assertIsNone(self.run_picker()[0])
+        with self.assertRaisesRegex(GameFolderError, '貼上'):
+            self.run_picker(returncode=1)
+
+    def test_only_one_window_at_a_time(self):
+        with game_sync._pick_lock, patch('dance_results.game_sync.sys.platform', 'win32'):
+            with self.assertRaisesRegex(GameFolderError, '已經開著'):
+                game_sync.pick_folder()
 
 
 class CharacterChoiceTests(unittest.TestCase):
