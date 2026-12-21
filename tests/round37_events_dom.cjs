@@ -21,10 +21,108 @@ async function emptyLibraryDoesNotRetry(browser) {
   await page.evaluate(() => {
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new CustomEvent('dance-record-update', {detail: {record_id: 999}}));
-    document.dispatchEvent(new Event('game-results-imported'));
   });
   await page.waitForTimeout(1600);
   assert.equal(await page.evaluate(() => window.progressRetries), 0);
+  await context.close();
+}
+
+// Lets in-flight requests finish; with a paused fake clock no new timer fires meanwhile.
+const settle = page => page.waitForTimeout(500);
+
+async function historyPageChecks(browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const images = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/history/image') images.push(request.url());
+  });
+  await page.goto(base + '/history?song_id=' + songId);
+  await page.locator('.record-row').first().waitFor();
+  await page.locator('.motion-control').waitFor();
+  assert.equal(await page.locator('nav .motion-control').count(), 0);
+  const colors = await page.evaluate(() => Object.fromEntries(['easy', 'normal', 'hard'].map(level => {
+    const chip = DanceCommon.element('span', 'difficulty-chip difficulty-' + level);
+    document.querySelector('.record-song').append(chip);
+    return [level, getComputedStyle(chip).color];
+  })));
+  assert.notEqual(colors.easy, colors.hard);
+  assert.notEqual(colors.normal, colors.hard);
+  assert.notEqual(colors.easy, colors.normal);
+  // Game-synced plays have no screenshot, so opening one must not ask for it.
+  await page.locator('.record-actions button').first().click();
+  await page.waitForFunction(() => document.querySelector('#history-metadata').textContent.includes('game-log:'));
+  await settle(page);
+  assert.deepEqual(images, []);
+  assert.equal(await page.locator('#history-image').isHidden(), true);
+  assert.equal(await page.locator('#history-image-error').textContent(), '');
+  assert.equal(await page.locator('#history-detail summary').last().textContent(), '成績驗證與原始紀錄證據');
+  await context.close();
+}
+
+async function hiddenTabsPausePollingAndKeepDetailSelection(browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const requests = {storage: 0, game: 0};
+  let added = 1;
+  await page.route('**/api/game', async route => {
+    const response = await route.fetch();
+    await route.fulfill({json: {
+      ...await response.json(),
+      catalog: {synced_at: '2026-11-20T00:00:00Z', official_added: added},
+    }});
+  });
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/reviews/storage') ++requests.storage;
+    if (path === '/api/game') ++requests.game;
+  });
+  await page.addInitScript(() => {
+    let state = 'visible';
+    Object.defineProperty(document, 'visibilityState', {get: () => state, configurable: true});
+    window.setVisibility = value => {
+      state = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
+  await page.clock.install({time: new Date('2026-11-20T00:00:00Z')});
+  await page.goto(base + '/');
+  await page.clock.pauseAt(new Date('2026-11-20T00:00:10Z'));
+  await page.locator('#game-button').click();
+  await page.locator('#game-dialog').waitFor();
+  await page.waitForFunction(() => document.querySelector('#game-detail').textContent.includes('官方新增 1'));
+  await settle(page);
+  // Select the status text, then let several unchanged status polls run.
+  const selected = await page.evaluate(() => {
+    const row = document.querySelector('#game-detail p');
+    window.selectedDetail = row;
+    getSelection().selectAllChildren(row);
+    return getSelection().toString();
+  });
+  assert.match(selected, /官方新增 1/);
+  const before = {...requests};
+  await page.clock.runFor(8000);
+  await settle(page);
+  assert.ok(requests.game > before.game);
+  assert.equal(await page.evaluate(() => document.querySelector('#game-detail p') === window.selectedDetail), true);
+  assert.equal(await page.evaluate(() => getSelection().toString()), selected);
+  added = 2;
+  await page.clock.runFor(4000);
+  await page.waitForFunction(() => document.querySelector('#game-detail').textContent.includes('官方新增 2'));
+  // A hidden tab sends neither status poll, and polls both at once when shown again.
+  await page.evaluate(() => window.setVisibility('hidden'));
+  await settle(page);
+  const hidden = {...requests};
+  await page.clock.runFor(30000);
+  await settle(page);
+  assert.deepEqual(requests, hidden);
+  await page.evaluate(() => window.setVisibility('visible'));
+  await settle(page);
+  assert.deepEqual(requests, {storage: hidden.storage + 1, game: hidden.game + 1});
+  await page.clock.runFor(4000);
+  await settle(page);
+  assert.ok(requests.storage > hidden.storage + 1);
+  assert.ok(requests.game > hidden.game + 1);
   await context.close();
 }
 
@@ -171,10 +269,10 @@ async function main() {
     await unavailableLibrarySlowsPolling(browser, 200);
     await unavailableLibrarySlowsPolling(browser, 409);
     const context = await browser.newContext();
-    // Isolate receipt refreshes from the separate game-status refresh path.
+    // Keep the catalog fixed so only imported plays refresh the pages.
     await context.route('**/api/game', async route => {
       const response = await route.fetch();
-      await route.fulfill({json: {...await response.json(), imported_total: 0, catalog: null}});
+      await route.fulfill({json: {...await response.json(), catalog: null}});
     });
     const library = await context.newPage();
     const history = await context.newPage();
@@ -278,7 +376,8 @@ async function main() {
     await sync();
     await history.waitForTimeout(3300);
     assert.equal(await deliveryCount(), 2);
-    assert.deepEqual(refreshes, {library: 2, history: 2});
+    // The library refreshes once for the two-play batch; history reloads per play.
+    assert.deepEqual(refreshes, {library: 1, history: 2});
     for (const page of [library, history]) {
       const updates = await page.evaluate(() => ({
         records: window.recordUpdates, storage: window.recordStorageEvents,
@@ -316,6 +415,8 @@ async function main() {
     await reopened.close();
     await context.close();
     await emptyLibraryDoesNotRetry(browser);
+    await historyPageChecks(browser);
+    await hiddenTabsPausePollingAndKeepDetailSelection(browser);
     await failedNotificationsDoNotBlockQueue(browser);
     await polledNotificationsAreQueued(browser, 'no-preference');
     await polledNotificationsAreQueued(browser, 'reduce');
