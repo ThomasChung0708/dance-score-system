@@ -82,7 +82,7 @@ class PackagingCliTests(unittest.TestCase):
         self.assertNotIn('UnicodeEncodeError', error_stderr)
 
     def test_package_version_and_cli_default_root(self):
-        self.assertEqual(dance_results.__version__, '1.2.0')
+        self.assertEqual(dance_results.__version__, '1.3.0')
         self.assertIsNone(cli_main.DEFAULT_ROOT)
         stdout, stderr = StringIO(), StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
