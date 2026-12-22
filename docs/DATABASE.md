@@ -1,6 +1,6 @@
 # SQLite Schema 12 資料模型
 
-應用版本 `1.2.0`，SQLite `PRAGMA user_version = 12`（`SCHEMA_VERSION = 12`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。檔案型可寫連線啟用 `PRAGMA journal_mode = WAL` 與 `PRAGMA busy_timeout = 10000`；唯讀連線透過 `open_readonly_connection` 開啟 `mode=ro`、`PRAGMA busy_timeout = 10000` 與 `PRAGMA query_only = ON`。
+應用版本 `1.3.0`，SQLite `PRAGMA user_version = 12`（`SCHEMA_VERSION = 12`），`PRAGMA application_id = 0x44414E43`，離線報告 JSON `schema_version = 5`。預設資料庫位置為 `data/library.sqlite3`（執行 `DanceScore.exe` 時位於執行檔旁的 `data` 資料夾，從原始碼執行時位於專案目錄的 `data` 資料夾），禁止放在任何 `SONG` 歌曲目錄內。檔案型可寫連線啟用 `PRAGMA journal_mode = WAL` 與 `PRAGMA busy_timeout = 10000`；唯讀連線透過 `open_readonly_connection` 開啟 `mode=ro`、`PRAGMA busy_timeout = 10000` 與 `PRAGMA query_only = ON`。
 
 Schema 12 包含 13 張資料表、1 個 view（`difficulty_bests`）、8 個明確索引與 8 個觸發器。執行下列命令可重新從 `LibraryDatabase` 列出目前 schema 物件：
 
