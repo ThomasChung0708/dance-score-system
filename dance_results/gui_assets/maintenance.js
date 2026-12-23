@@ -1,6 +1,9 @@
 'use strict';
 (() => {
-  const {$, element, api} = window.DanceCommon;
+  const {token, $, element, api} = window.DanceCommon;
+  const POLL_INTERVAL_MS = 800;
+  const RESTART_TIMEOUT_MS = 35000;
+  let canSelfUpdate = false;
 
   function size(bytes) {
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
@@ -12,11 +15,82 @@
     $('maintenance-message').hidden = false;
   }
 
+  function externalLink(url, label) {
+    const link = element('a', '', label);
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  }
+
   function render(status) {
+    canSelfUpdate = Boolean(status.can_self_update);
     $('app-version').textContent = status.version;
     $('database-size').textContent = size(status.database_bytes);
     $('wal-size').textContent = size(status.wal_bytes);
     $('backup-size').textContent = status.backup_count + ' 份，共 ' + size(status.backup_bytes);
+  }
+
+  function showUpdatedBanner(version) {
+    const banner = $('update-banner');
+    banner.className = 'message success';
+    banner.replaceChildren('更新好了！現在是 ' + version + ' 最新版，你的成績都還在。');
+    banner.hidden = false;
+    $('update-result').textContent = '已經換成最新版。';
+  }
+
+  function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  async function waitForRestart(releasesUrl, textNode, actionsNode) {
+    const deadline = Date.now() + RESTART_TIMEOUT_MS;
+    await sleep(POLL_INTERVAL_MS);
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch('/maintenance', {cache: 'no-store'});
+        if (response.ok) {
+          const html = await response.text();
+          if (html.includes('name="dance-token"') && !html.includes(token)) {
+            window.location.replace('/maintenance?updated=1');
+            return;
+          }
+        }
+      } catch (_error) {
+        // Server is restarting; keep polling until the restarted instance responds.
+      }
+      await sleep(POLL_INTERVAL_MS);
+    }
+    textNode.textContent = '新版可能已經在新分頁打開；如果沒有，可以點「打開下載頁」手動下載蓋過去。';
+    $('update-result').textContent = '等太久沒看到原分頁回來，請確認是否已在新分頁開啟。';
+    actionsNode.replaceChildren(externalLink(releasesUrl, '打開下載頁'));
+    $('check-update').disabled = false;
+  }
+
+  async function applyUpdate(button, textNode, actionsNode, releasesUrl) {
+    const originalText = textNode.textContent;
+    button.disabled = true;
+    $('check-update').disabled = true;
+    $('compact').disabled = true;
+    $('maintenance-message').hidden = true;
+    textNode.textContent = '正在下載新版並檢查檔案，請等一下（不要關掉黑色視窗）…';
+    $('update-result').textContent = '正在下載新版…';
+    try {
+      const result = await api('/api/maintenance/apply-update', {});
+      if (!result || result.status !== 'restarting') {
+        throw new Error('沒有收到重開通知，請打開下載頁手動更新。');
+      }
+      textNode.textContent = '下載好了！正在換成新版並重新打開，這頁等一下會自己刷新…';
+      $('update-result').textContent = '正在重開成新版…';
+      await waitForRestart(result.releases_url || releasesUrl, textNode, actionsNode);
+    } catch (error) {
+      showError(error);
+      textNode.textContent = originalText;
+      $('update-result').textContent = '更新沒有完成，原本的程式都還在。';
+      button.disabled = false;
+      $('check-update').disabled = false;
+      $('compact').disabled = false;
+    }
   }
 
   async function busy(button, label, work) {
@@ -46,23 +120,54 @@
   $('check-update').addEventListener('click', () => busy($('check-update'), '查詢中…', async () => {
     const result = await api('/api/maintenance/check-update', {});
     const banner = $('update-banner');
+    banner.className = 'message';
     if (!result.newer) {
       banner.hidden = true;
       $('update-result').textContent = '你用的已經是最新版（' + result.latest + '）。';
       return;
     }
     $('update-result').textContent = '有新版！';
-    const link = element('a', '', '打開下載頁');
-    link.href = result.releases_url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    banner.replaceChildren(
-      '有新版 ' + result.latest + ' 了（你現在是 ' + result.current + '）。',
-      link,
-      '，照頁面上的步驟換掉 DanceScore.exe 就好。',
-    );
+    if (result.can_auto_update) {
+      const textNode = element(
+        'p',
+        'update-banner-text',
+        '有新版 ' + result.latest + ' 了（你現在是 ' + result.current + '）。',
+      );
+      const actionsNode = element('div', 'update-banner-actions');
+      const applyButton = element('button', 'primary', '一鍵更新並重開');
+      applyButton.type = 'button';
+      applyButton.id = 'apply-update';
+      const fallbackLink = externalLink(result.releases_url, '或打開下載頁自己換');
+      actionsNode.append(applyButton, fallbackLink);
+      banner.replaceChildren(textNode, actionsNode);
+      applyButton.addEventListener('click', () => applyUpdate(
+        applyButton,
+        textNode,
+        actionsNode,
+        result.releases_url,
+      ));
+    } else {
+      const link = externalLink(result.releases_url, '打開下載頁');
+      if (!canSelfUpdate) {
+        banner.replaceChildren(
+          '有新版 ' + result.latest + ' 了（你現在是 ' + result.current + '）。目前不是用 DanceScore.exe 開啟，請',
+          link,
+          '手動更新。',
+        );
+      } else {
+        banner.replaceChildren(
+          '有新版 ' + result.latest + ' 了（你現在是 ' + result.current + '）。新版檔案還在準備中，請稍後再按一次，或',
+          link,
+          '自己換掉 DanceScore.exe。',
+        );
+      }
+    }
     banner.hidden = false;
   }));
 
-  api('/api/maintenance').then(render, showError);
+  const updated = new URLSearchParams(window.location.search).get('updated') === '1';
+  api('/api/maintenance').then(status => {
+    render(status);
+    if (updated) showUpdatedBanner(status.version);
+  }, showError);
 })();

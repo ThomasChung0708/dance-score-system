@@ -608,3 +608,23 @@
   background: var(--raised);
   outline: 1px solid var(--accent);
 }
+
+.maintenance-page #update-banner {
+  margin-top: 10px;
+}
+
+.maintenance-page #update-banner a {
+  color: var(--accent);
+}
+
+.update-banner-text {
+  margin: 0;
+}
+
+.update-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
