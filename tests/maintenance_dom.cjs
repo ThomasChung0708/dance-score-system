@@ -1,13 +1,23 @@
 const assert = require('node:assert/strict');
 const {chromium} = require(process.argv[2]);
-const [base, version, releasesUrl] = process.argv.slice(3);
+const [base, version, releasesUrl, mode] = process.argv.slice(3);
 
 async function main() {
   const browser = await chromium.launch({headless: true, channel: 'msedge'});
   try {
     const page = await browser.newPage({viewport: {width: 1280, height: 900}});
     const errors = [];
+    let restarting = false;
     page.on('pageerror', error => errors.push(error.message));
+    page.on('console', msg => {
+      if (msg.type() === 'error') {
+        const text = msg.text();
+        const url = (msg.location() && msg.location().url) || '';
+        if (url.endsWith('/favicon.ico') && text.includes('404')) return;
+        if (restarting && text.includes('ERR_CONNECTION_REFUSED')) return;
+        errors.push('console.error: ' + text + (url ? ' (' + url + ')' : ''));
+      }
+    });
     page.on('response', response => {
       if (response.status() >= 400) errors.push(response.status() + ' ' + response.url());
     });
@@ -30,6 +40,37 @@ async function main() {
     assert.match(await page.locator('#update-banner').textContent(), /有新版 9\.0\.0 了/);
     assert.equal(await page.locator('#update-banner a').getAttribute('href'), releasesUrl);
     assert.equal(await page.locator('#update-banner a').getAttribute('rel'), 'noopener noreferrer');
+
+    if (mode === 'auto-update') {
+      const applyButton = page.locator('#apply-update');
+      assert.equal(await applyButton.count(), 1);
+      assert.equal(await applyButton.textContent(), '一鍵更新並重開');
+      assert.equal(await page.locator('#update-banner a').textContent(), '或打開下載頁自己換');
+
+      const applyRequest = page.waitForRequest(
+        req => req.url().endsWith('/api/maintenance/apply-update') && req.method() === 'POST',
+      );
+      restarting = true;
+      await applyButton.click();
+      await applyRequest;
+      await page.waitForFunction(
+        () => document.querySelector('#update-banner').textContent.includes('正在換成新版並重新打開'),
+        null,
+        {timeout: 10000},
+      );
+      await page.waitForURL(
+        url => url.pathname === '/maintenance' && url.searchParams.get('updated') === '1',
+        {timeout: 20000},
+      );
+      restarting = false;
+      await page.waitForFunction(() => document.querySelector('#app-version').textContent === '9.0.0');
+      await page.waitForSelector('#update-banner:not([hidden])');
+      assert.equal(
+        await page.locator('#update-banner').textContent(),
+        '更新好了！現在是 9.0.0 最新版，你的成績都還在。',
+      );
+    }
+
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

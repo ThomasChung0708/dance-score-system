@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from datetime import datetime, timezone
+import os
 import sys
 import traceback
 
@@ -130,7 +131,7 @@ def run(argv=None) -> int:
     if exit_code != 0:
         if failure_detail is not None:
             _write_startup_log(failure_detail, argv=argv)
-        if _owns_standalone_console():
+        if os.environ.get('DANCE_UPD_NO_PAUSE') != '1' and _owns_standalone_console():
             _pause_before_exit()
     return exit_code
 

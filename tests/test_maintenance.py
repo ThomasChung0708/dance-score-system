@@ -1,16 +1,23 @@
-"""Maintenance page: sizes, one-click compact and the manual update check."""
+"""Maintenance page: sizes, one-click compact, manual update check and Windows self-update."""
 from contextlib import closing
+from email.message import Message
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, Request, build_opener, urlopen
+from urllib.response import addinfourl
 
 from dance_results import __version__, maintenance
 from dance_results.database import LibraryDatabase
@@ -20,12 +27,58 @@ from dance_results.scanner import scan_library
 from tests._dom_runtime import require_dom_runtime
 
 
+class FakeResponse:
+    def __init__(self, body: bytes, *, url: str = '', headers: dict[str, str] | None = None):
+        self._stream = io.BytesIO(body)
+        self._url = url
+        self.headers = Message()
+        for key, value in (headers or {}).items():
+            self.headers[key] = value
+
+    def read(self, size: int = -1) -> bytes:
+        return self._stream.read(size)
+
+    def geturl(self) -> str:
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self._stream.close()
+
+
 def fake_opener(payload):
     def opener(request, timeout):
         opener.request = request
         if isinstance(payload, Exception):
             raise payload
         return io.BytesIO(json.dumps(payload).encode('utf-8'))
+    return opener
+
+
+def release_payload(
+    tag: str = 'v9.0.0',
+    *,
+    exe_url: str = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe',
+    sha_url: str = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe.sha256',
+    include_sha: bool = True,
+) -> dict:
+    assets = [{'name': 'DanceScore.exe', 'browser_download_url': exe_url}]
+    if include_sha:
+        assets.append({'name': 'DanceScore.exe.sha256', 'browser_download_url': sha_url})
+    return {'tag_name': tag, 'assets': assets}
+
+
+def routed_opener(routes: dict[str, FakeResponse | Exception]):
+    def opener(request, timeout):
+        url = request.full_url
+        if url not in routes:
+            raise AssertionError(f'Unexpected URL requested: {url}')
+        target = routes[url]
+        if isinstance(target, Exception):
+            raise target
+        return target
     return opener
 
 
@@ -38,6 +91,7 @@ class CheckUpdateTests(unittest.TestCase):
                 self.assertEqual(result['newer'], newer)
                 self.assertEqual(result['latest'], tag.lstrip('v'))
                 self.assertEqual(result['releases_url'], maintenance.RELEASES_URL)
+                self.assertEqual(result['can_auto_update'], False)
                 self.assertEqual(opener.request.full_url, maintenance.LATEST_RELEASE_API)
 
     def test_network_and_bad_payload_errors_are_plain_messages(self):
@@ -45,6 +99,86 @@ class CheckUpdateTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(LibraryError) as caught:
                 maintenance.check_update('1.2.0', opener=fake_opener(payload))
             self.assertEqual(caught.exception.status, 502)
+
+    def test_can_auto_update_requires_frozen_win32_newer_and_both_trusted_assets(self):
+        full = release_payload('v2.0.0')
+        with patch.object(maintenance, 'can_self_update', return_value=False):
+            self.assertFalse(maintenance.check_update('1.3.0', opener=fake_opener(full))['can_auto_update'])
+        with patch.object(maintenance, 'can_self_update', return_value=True):
+            self.assertTrue(maintenance.check_update('1.3.0', opener=fake_opener(full))['can_auto_update'])
+            self.assertFalse(maintenance.check_update('2.0.0', opener=fake_opener(full))['can_auto_update'])
+            missing_sha = release_payload('v2.0.0', include_sha=False)
+            self.assertFalse(maintenance.check_update('1.3.0', opener=fake_opener(missing_sha))['can_auto_update'])
+            bad_host = release_payload('v2.0.0', exe_url='https://evil.example/DanceScore.exe')
+            self.assertFalse(maintenance.check_update('1.3.0', opener=fake_opener(bad_host))['can_auto_update'])
+
+    def test_can_self_update_and_leftover_cleanup(self):
+        self.assertFalse(maintenance.can_self_update())
+        with patch.object(maintenance, 'frozen', return_value=True), patch.object(sys, 'platform', 'linux'):
+            self.assertFalse(maintenance.can_self_update())
+        with patch.object(maintenance, 'frozen', return_value=True), patch.object(sys, 'platform', 'win32'):
+            self.assertTrue(maintenance.can_self_update())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'DanceScore.exe'
+            old = Path(tmp) / 'DanceScore.exe.old'
+            download = Path(tmp) / 'DanceScore.exe.download'
+            new = Path(tmp) / 'DanceScore.exe.new'
+            for item in (exe, old, download, new):
+                item.write_bytes(b'MZpayload')
+            with patch.object(maintenance, 'can_self_update', return_value=True), \
+                    patch.object(maintenance, '_current_exe', return_value=exe):
+                with maintenance._update_lock:
+                    maintenance.cleanup_update_leftovers()
+                self.assertTrue(download.is_file())
+                maintenance.cleanup_update_leftovers()
+            self.assertTrue(exe.is_file())
+            self.assertTrue(new.is_file())
+            self.assertFalse(old.exists())
+            self.assertFalse(download.exists())
+
+    def test_trusted_redirect_handler_blocks_untrusted_hops_and_allows_githubusercontent(self):
+        class StubHttpsHandler(HTTPSHandler):
+            def __init__(self, redirect_target: str):
+                super().__init__()
+                self.redirect_target = redirect_target
+
+            def https_open(self, req):
+                if req.full_url == 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe':
+                    headers = Message()
+                    headers['Location'] = self.redirect_target
+                    return self.parent.error(
+                        'https',
+                        req,
+                        io.BytesIO(b''),
+                        302,
+                        'Found',
+                        headers,
+                    )
+                headers = Message()
+                headers['Content-Length'] = '4'
+                resp = addinfourl(io.BytesIO(b'MZok'), headers, req.full_url, 200)
+                resp.msg = 'OK'
+                return resp
+
+        start = Request('https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe')
+        for bad_target in (
+            'https://evil.example/DanceScore.exe',
+            'http://objects.githubusercontent.com/DanceScore.exe',
+            'https://github.com.evil.example/DanceScore.exe',
+            'https://user:pass@github.com/DanceScore.exe',
+        ):
+            with self.subTest(bad_target=bad_target):
+                opener = build_opener(maintenance._TrustedRedirectHandler(), StubHttpsHandler(bad_target))
+                with self.assertRaises(LibraryError) as caught:
+                    opener.open(start, timeout=5)
+                self.assertEqual(caught.exception.status, 502)
+
+        good_target = 'https://objects.githubusercontent.com/github-production-release-asset/DanceScore.exe'
+        opener = build_opener(maintenance._TrustedRedirectHandler(), StubHttpsHandler(good_target))
+        with opener.open(start, timeout=5) as response:
+            self.assertEqual(response.read(), b'MZok')
+            self.assertEqual(response.geturl(), good_target)
 
 
 class MaintenanceApiTests(unittest.TestCase):
@@ -69,11 +203,15 @@ class MaintenanceApiTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.url = f'http://127.0.0.1:{self.server.server_port}'
 
-    def call(self, route, body=None):
+    def call(self, route, body=None, *, token=None):
+        headers = {'Content-Type': 'application/json'}
+        use_token = self.server.session_token if token is None else token
+        if use_token:
+            headers['X-Dance-Token'] = use_token
         request = Request(
             self.url + route,
             data=None if body is None else json.dumps(body).encode('utf-8'),
-            headers={'Content-Type': 'application/json', 'X-Dance-Token': self.server.session_token},
+            headers=headers,
         )
         with urlopen(request) as response:
             return json.loads(response.read())
@@ -81,6 +219,7 @@ class MaintenanceApiTests(unittest.TestCase):
     def test_status_shows_single_source_version_and_sizes(self):
         status = self.call('/api/maintenance')
         self.assertEqual(status['version'], __version__)
+        self.assertFalse(status['can_self_update'])
         self.assertGreater(status['database_bytes'], 2_000_000)
         self.assertEqual(status['backup_count'], 0)
         html = (Path(maintenance.__file__).with_name('gui_assets') / 'maintenance.html').read_text('utf-8')
@@ -119,10 +258,177 @@ class MaintenanceApiTests(unittest.TestCase):
             self.assertEqual(self.call('/api/maintenance/check-update', {}), {'newer': False})
             check.assert_called_once_with()
 
+    def test_apply_update_security_and_error_gates(self):
+        # Missing token -> 403
+        with self.assertRaises(HTTPError) as caught:
+            self.call('/api/maintenance/apply-update', {}, token='')
+        self.assertEqual(caught.exception.code, 403)
+        caught.exception.close()
+
+        # Non-frozen (source mode) -> 409
+        with self.assertRaises(HTTPError) as caught:
+            self.call('/api/maintenance/apply-update', {})
+        self.assertEqual(caught.exception.code, 409)
+        caught.exception.close()
+
+        exe_dir = self.base / 'app'
+        exe_dir.mkdir()
+        target_exe = exe_dir / 'DanceScore.exe'
+        original_bytes = b'MZ_ORIGINAL_BINARY'
+        target_exe.write_bytes(original_bytes)
+
+        # write_lock busy -> 409
+        with patch.object(maintenance, 'can_self_update', return_value=True), \
+                self.server.service.write_lock, \
+                self.assertRaises(LibraryError) as caught:
+            maintenance.apply_update(self.server, exe_path=target_exe)
+        self.assertEqual(caught.exception.status, 409)
+
+        # _update_lock busy -> 409
+        with patch.object(maintenance, 'can_self_update', return_value=True), \
+                maintenance._update_lock, \
+                self.assertRaises(LibraryError) as caught:
+            maintenance.apply_update(self.server, exe_path=target_exe)
+        self.assertEqual(caught.exception.status, 409)
+
+        # Untrusted asset host / non-HTTPS -> 502
+        for bad_url in ('http://github.com/a/b/DanceScore.exe', 'https://evil.example/DanceScore.exe'):
+            payload = release_payload('v9.0.0', exe_url=bad_url)
+            opener = routed_opener({
+                maintenance.LATEST_RELEASE_API: FakeResponse(json.dumps(payload).encode('utf-8')),
+            })
+            with patch.object(maintenance, 'can_self_update', return_value=True), \
+                    self.assertRaises(LibraryError) as caught:
+                maintenance.apply_update(self.server, current='1.3.0', opener=opener, exe_path=target_exe)
+            self.assertEqual(caught.exception.status, 502)
+
+        # SHA-256 mismatch -> 502, .download deleted, target untouched
+        good_payload = b'MZ' + (b'A' * 2048)
+        wrong_sha = '0' * 64
+        rel = release_payload('v9.0.0')
+        exe_url = rel['assets'][0]['browser_download_url']
+        sha_url = rel['assets'][1]['browser_download_url']
+        opener = routed_opener({
+            maintenance.LATEST_RELEASE_API: FakeResponse(json.dumps(rel).encode('utf-8')),
+            sha_url: FakeResponse(f'{wrong_sha}  DanceScore.exe\n'.encode('ascii'), url=sha_url),
+            exe_url: FakeResponse(
+                good_payload,
+                url='https://objects.githubusercontent.com/DanceScore.exe',
+                headers={'Content-Length': str(len(good_payload))},
+            ),
+        })
+        with patch.object(maintenance, 'can_self_update', return_value=True), \
+                self.assertRaises(LibraryError) as caught:
+            maintenance.apply_update(
+                self.server, current='1.3.0', opener=opener, exe_path=target_exe, min_bytes=1024,
+            )
+        self.assertEqual(caught.exception.status, 502)
+        self.assertFalse(target_exe.with_name('DanceScore.exe.download').exists())
+        self.assertEqual(target_exe.read_bytes(), original_bytes)
+
+        # Non-MZ payload (even with matching SHA-256) -> 502, .download deleted, target untouched
+        non_mz = b'PK' + (b'B' * 2048)
+        non_mz_sha = hashlib.sha256(non_mz).hexdigest()
+        opener = routed_opener({
+            maintenance.LATEST_RELEASE_API: FakeResponse(json.dumps(rel).encode('utf-8')),
+            sha_url: FakeResponse(f'{non_mz_sha}  DanceScore.exe\n'.encode('ascii'), url=sha_url),
+            exe_url: FakeResponse(
+                non_mz,
+                url='https://objects.githubusercontent.com/DanceScore.exe',
+                headers={'Content-Length': str(len(non_mz))},
+            ),
+        })
+        with patch.object(maintenance, 'can_self_update', return_value=True), \
+                self.assertRaises(LibraryError) as caught:
+            maintenance.apply_update(
+                self.server, current='1.3.0', opener=opener, exe_path=target_exe, min_bytes=1024,
+            )
+        self.assertEqual(caught.exception.status, 502)
+        self.assertFalse(target_exe.with_name('DanceScore.exe.download').exists())
+        self.assertEqual(target_exe.read_bytes(), original_bytes)
+
+        # Unwritable directory / PermissionError -> 409, target untouched
+        good_sha = hashlib.sha256(good_payload).hexdigest()
+        opener = routed_opener({
+            maintenance.LATEST_RELEASE_API: FakeResponse(json.dumps(rel).encode('utf-8')),
+            sha_url: FakeResponse(f'{good_sha}  DanceScore.exe\n'.encode('ascii'), url=sha_url),
+            exe_url: FakeResponse(
+                good_payload,
+                url='https://objects.githubusercontent.com/DanceScore.exe',
+                headers={'Content-Length': str(len(good_payload))},
+            ),
+        })
+        real_open = Path.open
+
+        def deny_download_open(path_obj, *args, **kwargs):
+            if path_obj.name.endswith('.download'):
+                raise PermissionError('Access is denied')
+            return real_open(path_obj, *args, **kwargs)
+
+        with patch.object(maintenance, 'can_self_update', return_value=True), \
+                patch.object(Path, 'open', deny_download_open), \
+                self.assertRaises(LibraryError) as caught:
+            maintenance.apply_update(
+                self.server, current='1.3.0', opener=opener, exe_path=target_exe, min_bytes=1024,
+            )
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(target_exe.read_bytes(), original_bytes)
+
+    def test_apply_update_happy_path_stages_verified_new_binary_and_schedules_restart(self):
+        exe_dir = self.base / 'app-ok'
+        exe_dir.mkdir()
+        target_exe = exe_dir / 'DanceScore.exe'
+        target_exe.write_bytes(b'MZ_OLD')
+        payload = b'MZ' + (b'N' * 2048)
+        digest = hashlib.sha256(payload).hexdigest()
+        rel = release_payload('v9.0.0')
+        exe_url = rel['assets'][0]['browser_download_url']
+        sha_url = rel['assets'][1]['browser_download_url']
+        opener = routed_opener({
+            maintenance.LATEST_RELEASE_API: FakeResponse(json.dumps(rel).encode('utf-8')),
+            sha_url: FakeResponse(f'{digest.upper()}  DanceScore.exe\n'.encode('ascii'), url=sha_url),
+            exe_url: FakeResponse(
+                payload,
+                url='https://objects.githubusercontent.com/DanceScore.exe',
+                headers={'Content-Length': str(len(payload))},
+            ),
+        })
+        spawned = []
+        scheduled = []
+
+        def fake_spawner(exe_path, new_path, *, port, database_path):
+            spawned.append((exe_path, new_path, port, database_path))
+
+        def fake_shutdown(server):
+            scheduled.append(server)
+
+        with patch.object(maintenance, 'can_self_update', return_value=True):
+            result = maintenance.apply_update(
+                self.server,
+                current='1.3.0',
+                opener=opener,
+                exe_path=target_exe,
+                spawner=fake_spawner,
+                shutdown_scheduler=fake_shutdown,
+                min_bytes=1024,
+            )
+        self.assertEqual(result['status'], 'restarting')
+        self.assertEqual(result['latest'], '9.0.0')
+        self.assertFalse(target_exe.with_name('DanceScore.exe.download').exists())
+        new_path = target_exe.with_name('DanceScore.exe.new')
+        self.assertEqual(new_path.read_bytes(), payload)
+        self.assertEqual(spawned, [(target_exe, new_path, self.server.server_port, self.path)])
+        self.assertEqual(scheduled, [self.server])
+
     def test_browser_panel_compacts_and_shows_update_banner(self):
         node, playwright = require_dom_runtime(self)
-        newer = {'current': __version__, 'latest': '9.0.0', 'newer': True,
-                 'releases_url': maintenance.RELEASES_URL}
+        newer = {
+            'current': __version__,
+            'latest': '9.0.0',
+            'newer': True,
+            'can_auto_update': False,
+            'releases_url': maintenance.RELEASES_URL,
+        }
         with patch.object(maintenance, 'check_update', return_value=newer):
             result = subprocess.run(
                 [node, str(Path(__file__).with_name('maintenance_dom.cjs')), str(playwright),
@@ -130,6 +436,238 @@ class MaintenanceApiTests(unittest.TestCase):
                 capture_output=True, text=True, encoding='utf8', timeout=90,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_browser_panel_auto_update_restarts_and_reloads_with_new_token(self):
+        node, playwright = require_dom_runtime(self)
+        newer = {
+            'current': __version__,
+            'latest': '9.0.0',
+            'newer': True,
+            'can_auto_update': True,
+            'releases_url': maintenance.RELEASES_URL,
+        }
+        port = self.server.server_port
+        restarted: list[tuple[object, threading.Thread]] = []
+        version_state = {'version': __version__}
+
+        def fake_status(database):
+            data = real_status(database)
+            data['version'] = version_state['version']
+            data['can_self_update'] = True
+            return data
+
+        real_status = maintenance.storage_status
+
+        def fake_apply(server):
+            def do_restart():
+                server.shutdown()
+                self.thread.join(timeout=5)
+                server.server_close()
+                version_state['version'] = '9.0.0'
+                new_server = create_server(
+                    self.path,
+                    port=port,
+                    monitor_directory=self.base / 'monitor',
+                    game_sync=False,
+                )
+                new_thread = threading.Thread(target=new_server.serve_forever, daemon=True)
+                new_thread.start()
+                restarted.append((new_server, new_thread))
+
+            timer = threading.Timer(0.15, do_restart)
+            timer.daemon = True
+            timer.start()
+            return {
+                'status': 'restarting',
+                'current': __version__,
+                'latest': '9.0.0',
+                'releases_url': maintenance.RELEASES_URL,
+            }
+
+        try:
+            with patch.object(maintenance, 'storage_status', side_effect=fake_status), \
+                    patch.object(maintenance, 'check_update', return_value=newer), \
+                    patch.object(maintenance, 'apply_update', side_effect=fake_apply):
+                result = subprocess.run(
+                    [
+                        node,
+                        str(Path(__file__).with_name('maintenance_dom.cjs')),
+                        str(playwright),
+                        self.url,
+                        __version__,
+                        maintenance.RELEASES_URL,
+                        'auto-update',
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding='utf8',
+                    timeout=90,
+                )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(len(restarted), 1)
+        finally:
+            for new_server, new_thread in restarted:
+                new_server.shutdown()
+                new_thread.join(timeout=5)
+                new_server.server_close()
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell updater swap test')
+class WindowsUpdaterE2ETests(unittest.TestCase):
+    def _base_python_bytes(self) -> tuple[Path, bytes]:
+        base_py = Path(sys.base_prefix) / 'python.exe'
+        if not base_py.is_file():
+            base_py = Path(sys.executable).resolve()
+        return base_py, base_py.read_bytes()
+
+    def _python_env(self, base_py: Path) -> dict[str, str]:
+        return {
+            'DANCE_UPD_HEADLESS_TEST': '1',
+            'PYTHONHOME': str(base_py.parent),
+            'PATH': str(base_py.parent) + os.pathsep + os.environ.get('PATH', ''),
+        }
+
+    def test_powershell_swap_relaunch_and_no_socket_inheritance(self):
+        base_py, py_bytes = self._base_python_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            target = work / 'DanceScore.exe'
+            new_exe = work / 'DanceScore.exe.new'
+            old_exe = work / 'DanceScore.exe.old'
+            result_file = work / 'relaunch-result.json'
+            target.write_bytes(py_bytes + b'\n#OLD_V1_MARKER\n')
+            new_exe.write_bytes(py_bytes + b'\n#NEW_V2_MARKER\n')
+
+            env = self._python_env(base_py)
+            locker = subprocess.Popen(
+                [str(target), '-c', 'import time; time.sleep(0.5)'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=dict(os.environ, **env),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+
+            # Hold a listening socket while spawning the updater, then close it
+            # immediately (mirroring server.server_close). The relaunched binary
+            # must be able to re-bind the exact same port while powershell.exe is alive.
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(('127.0.0.1', 0))
+            sock.listen(1)
+            port = sock.getsockname()[1]
+
+            relaunch_code = (
+                'import json, os, pathlib, socket, sys; '
+                'out = pathlib.Path(sys.argv[1]); '
+                'port = int(sys.argv[2]); '
+                's = socket.socket(socket.AF_INET, socket.SOCK_STREAM); '
+                's.bind(("127.0.0.1", port)); '
+                's.listen(1); '
+                's.close(); '
+                'tail = pathlib.Path(sys.executable).read_bytes()[-32:].decode("ascii", "replace"); '
+                'out.write_text(json.dumps({'
+                '"argv": sys.argv[1:], '
+                '"tail": tail, '
+                '"no_pause": os.environ.get("DANCE_UPD_NO_PAUSE"), '
+                '"upd_target_cleared": "DANCE_UPD_TARGET" not in os.environ'
+                '}), encoding="utf-8")'
+            )
+            try:
+                updater = maintenance._spawn_updater(
+                    target,
+                    new_exe,
+                    port=port,
+                    wait_pids=[locker.pid],
+                    parent_pid=0,
+                    relaunch_args=['-c', relaunch_code, str(result_file), str(port), '--no-browser'],
+                    fallback_args=['-c', 'import sys; sys.exit(0)'],
+                    extra_env=env,
+                )
+            finally:
+                sock.close()
+
+            locker.wait(timeout=15)
+            rc = updater.wait(timeout=45)
+            self.assertEqual(rc, 0)
+            self.assertTrue(result_file.is_file(), 'Relaunched binary did not write result file')
+            payload = json.loads(result_file.read_text(encoding='utf-8'))
+            self.assertEqual(payload['argv'], [str(result_file), str(port), '--no-browser'])
+            self.assertIn('#NEW_V2_MARKER', payload['tail'])
+            self.assertEqual(payload['no_pause'], '1')
+            self.assertTrue(payload['upd_target_cleared'])
+            self.assertTrue(target.read_bytes().endswith(b'#NEW_V2_MARKER\n'))
+            self.assertFalse(new_exe.exists())
+            self.assertFalse(old_exe.exists())
+
+    def test_powershell_rollback_when_new_is_missing(self):
+        base_py, py_bytes = self._base_python_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            target = work / 'DanceScore.exe'
+            missing_new = work / 'DanceScore.exe.new'
+            old_exe = work / 'DanceScore.exe.old'
+            target.write_bytes(py_bytes + b'\n#OLD_V1_ROLLBACK\n')
+
+            env = self._python_env(base_py)
+            locker = subprocess.Popen(
+                [str(target), '-c', 'import time; time.sleep(0.3)'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=dict(os.environ, **env),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            updater = maintenance._spawn_updater(
+                target,
+                missing_new,
+                port=0,
+                wait_pids=[locker.pid],
+                parent_pid=0,
+                relaunch_args=['-c', 'pass'],
+                fallback_args=['-c', 'pass'],
+                extra_env=env,
+            )
+            locker.wait(timeout=15)
+            rc = updater.wait(timeout=30)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(target.is_file())
+            self.assertTrue(target.read_bytes().endswith(b'#OLD_V1_ROLLBACK\n'))
+            self.assertFalse(old_exe.exists())
+
+    def test_powershell_fallback_relaunch_on_nonzero_exit(self):
+        base_py, py_bytes = self._base_python_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            target = work / 'DanceScore.exe'
+            new_exe = work / 'DanceScore.exe.new'
+            fallback_file = work / 'fallback.json'
+            target.write_bytes(py_bytes + b'\n#OLD_V1\n')
+            new_exe.write_bytes(py_bytes + b'\n#NEW_V2\n')
+
+            env = self._python_env(base_py)
+            fallback_code = (
+                'import json, os, pathlib, sys; '
+                'pathlib.Path(sys.argv[1]).write_text('
+                'json.dumps({"no_pause": os.environ.get("DANCE_UPD_NO_PAUSE")}), encoding="utf-8")'
+            )
+            updater = maintenance._spawn_updater(
+                target,
+                new_exe,
+                port=0,
+                wait_pids=[],
+                parent_pid=0,
+                relaunch_args=['-c', 'import sys; sys.exit(2)'],
+                fallback_args=['-c', fallback_code, str(fallback_file)],
+                extra_env=env,
+            )
+            rc = updater.wait(timeout=30)
+            self.assertEqual(rc, 0)
+            deadline = time.monotonic() + 10
+            while not fallback_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertTrue(fallback_file.is_file(), 'Fallback launch did not execute')
+            data = json.loads(fallback_file.read_text(encoding='utf-8'))
+            self.assertIsNone(data['no_pause'])
 
 
 if __name__ == '__main__':
