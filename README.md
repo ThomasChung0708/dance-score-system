@@ -2,7 +2,7 @@
 
 # 熱舞 Online 個人成績單與成長履歷
 
-版本 `1.4.0`，資料庫為 SQLite Schema 12（13 張資料表、`difficulty_bests` view、8 個索引與 8 個觸發器，啟用 WAL 模式）。
+版本 `1.4.1`，資料庫為 SQLite Schema 12（13 張資料表、`difficulty_bests` view、8 個索引與 8 個觸發器，啟用 WAL 模式）。
 
 本工具以遊戲資料夾同步作為唯一成績來源。初次安裝請先閱讀 [使用手冊](docs/USER_GUIDE.md)。
 
