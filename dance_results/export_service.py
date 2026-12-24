@@ -66,10 +66,29 @@ def export_records(service) -> list[dict]:
         songs = {
             row['song_id']: dict(row)
             for row in db.execute(
-                'SELECT s.*, p.name AS pack_name '
+                'SELECT s.*, p.name AS pack_name, '
+                "json_extract(s.payload_json, '$.game_cache.pack_id') AS external_pack_id "
                 'FROM songs s LEFT JOIN packs p ON p.pack_id = s.pack_id'
             )
         }
+        official_gns = {
+            row['song_id']: row['gn']
+            for row in db.execute(
+                'SELECT song_id, gn FROM official_song_sources '
+                "WHERE gn IS NOT NULL AND gn != ''"
+            )
+        }
+        record_pack_ids: dict[int, str] = {}
+        for row in db.execute(
+            'SELECT ' + SONG_ID + ' AS song_id, '
+            "json_extract(r.evidence_json, '$.game_result.song.packId') AS pack_id"
+            + JOINS
+            + " WHERE json_extract(r.evidence_json, '$.game_result.song.packId') IS NOT NULL "
+            "AND json_extract(r.evidence_json, '$.game_result.song.packId') != '' "
+            'ORDER BY r.record_id DESC'
+        ):
+            if row['song_id'] is not None and row['song_id'] not in record_pack_ids:
+                record_pack_ids[row['song_id']] = str(row['pack_id'])
         source_artists: dict[int, list[str]] = {}
         for row in db.execute(
             "SELECT song_id, COALESCE(NULLIF(saved_artist, ''), json_extract(payload_json, '$.artist')) AS artist "
@@ -93,6 +112,7 @@ def export_records(service) -> list[dict]:
         ):
             evidence = json.loads(row['evidence_json'])
             snapshot = evidence.get('song') or {}
+            game_song = (evidence.get('game_result') or {}).get('song') or {}
             sid = row['bound_song_id'] if row['bound_song_id'] in songs else None
             if sid is not None:
                 song = songs[sid]
@@ -104,12 +124,30 @@ def export_records(service) -> list[dict]:
                 source_type = song.get('source_type') or snapshot.get('source_type') or row['session_source_type']
                 pack_name = song.get('pack_name') or snapshot.get('pack_name')
                 relative_folder = song.get('relative_folder') or snapshot.get('relative_folder')
+                official_gn = (
+                    official_gns.get(sid)
+                    or game_song.get('gn')
+                    or snapshot.get('gn')
+                    or ''
+                ) if source_type == 'official' else ''
+                external_pack_id = (
+                    song.get('external_pack_id')
+                    or game_song.get('packId')
+                    or record_pack_ids.get(sid)
+                    or ''
+                ) if source_type != 'official' else ''
             else:
                 title = record_display_title(db, evidence, None, row['display_song_title'])
                 artist = record_display_artist(evidence)
                 source_type = snapshot.get('source_type') or row['session_source_type']
                 pack_name = snapshot.get('pack_name')
                 relative_folder = snapshot.get('relative_folder')
+                official_gn = (
+                    game_song.get('gn') or snapshot.get('gn') or ''
+                ) if source_type == 'official' else ''
+                external_pack_id = (
+                    game_song.get('packId') or ''
+                ) if source_type != 'official' else ''
 
             records.append({
                 'record_id': row['record_id'],
@@ -118,6 +156,8 @@ def export_records(service) -> list[dict]:
                 'title': title,
                 'artist': artist or '',
                 'source_type': source_type or '',
+                'official_gn': str(official_gn) if official_gn else '',
+                'external_pack_id': str(external_pack_id) if external_pack_id else '',
                 'pack_name': pack_name or '',
                 'relative_folder': relative_folder or '',
                 'difficulty': row['difficulty'] or '',

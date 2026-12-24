@@ -45,6 +45,7 @@ STATIC_ASSET_ROUTES = {
     '/game-sync.js': 'text/javascript; charset=utf-8',
     '/plays.js': 'text/javascript; charset=utf-8',
     '/stats.js': 'text/javascript; charset=utf-8',
+    '/rival.js': 'text/javascript; charset=utf-8',
     '/stats.css': 'text/css; charset=utf-8',
     '/maintenance.js': 'text/javascript; charset=utf-8',
 }
@@ -125,7 +126,7 @@ class PageAuditTests(unittest.TestCase):
         try:
             routes = {**HTML_ROUTES, **STATIC_ASSET_ROUTES}
             self.assertEqual(len(HTML_ROUTES), 5)
-            self.assertEqual(len(STATIC_ASSET_ROUTES), 12)
+            self.assertEqual(len(STATIC_ASSET_ROUTES), 13)
             for route, content_type in routes.items():
                 with self.subTest(route=route), urlopen(
                     f'http://127.0.0.1:{server.server_port}{route}'

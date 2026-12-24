@@ -43,6 +43,7 @@ STATIC_ASSETS = {
     '/game-sync.js': ('game-sync.js', 'text/javascript; charset=utf-8'),
     '/plays.js': ('plays.js', 'text/javascript; charset=utf-8'),
     '/stats.js': ('stats.js', 'text/javascript; charset=utf-8'),
+    '/rival.js': ('rival.js', 'text/javascript; charset=utf-8'),
     '/stats.css': ('stats.css', 'text/css; charset=utf-8'),
     '/maintenance.js': ('maintenance.js', 'text/javascript; charset=utf-8'),
 }
@@ -197,6 +198,9 @@ def create_server(database, port=0, monitor_directory=None, *, game_sync=True):
                 elif parsed.path == '/api/stats':
                     from .stats_service import personal_stats
                     result = personal_stats(service)
+                elif parsed.path == '/api/rival/catalog':
+                    from .rival_service import rival_catalog
+                    result = rival_catalog(service)
                 elif parsed.path == '/api/export/scores.csv':
                     from .export_service import scores_csv
                     return self._response(

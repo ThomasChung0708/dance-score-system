@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/stats.css">
   <script src="/common.js" defer></script>
   <script src="/lamps.js" defer></script>
+  <script src="/rival.js" defer></script>
   <script src="/stats.js" defer></script>
 </head>
 <body class="history-page stats-page">
@@ -66,6 +67,68 @@
     <p id="stats-export-status" class="history-note" role="status" aria-live="polite" hidden></p>
     <div id="stats-summary-grid" class="stats-summary-grid"></div>
     <div id="stats-overall-lamps" class="stats-lamp-summary"></div>
+  </section>
+
+  <section id="rival-section" class="record-sheet" aria-labelledby="rival-title">
+    <div class="sheet-intro stats-intro">
+      <div>
+        <h2 id="rival-title">跟朋友比成績</h2>
+        <p class="history-note">只需要選朋友的 <code>dance-scores.json</code>，你自己的成績會自動讀取。檔案只在瀏覽器裡比對，不會上傳，也不會改動你的資料庫。</p>
+      </div>
+      <div class="stats-actions">
+        <input id="rival-file-input" class="rival-file-input" type="file" accept=".json,application/json" aria-label="選擇朋友的 dance-scores.json">
+        <button id="rival-file-btn" type="button" class="primary">載入朋友的成績</button>
+        <button id="rival-clear-btn" type="button" hidden>清除對比</button>
+      </div>
+    </div>
+    <div id="rival-error" class="message error rival-message" role="alert" hidden></div>
+    <p id="rival-status" class="history-note" role="status" aria-live="polite" hidden></p>
+    <div id="rival-empty" class="rival-empty">
+      <p>只要三步就能跟朋友比成績：</p>
+      <ol class="rival-steps">
+        <li>請朋友打開工具，在「個人統計」按「匯出成績 JSON」，下載 <code>dance-scores.json</code>。</li>
+        <li>請朋友把那個 <code>dance-scores.json</code> 檔案傳給你。</li>
+        <li>你在這裡按「載入朋友的成績」，選朋友的檔案就能馬上比對（不用匯出你自己的檔案）。</li>
+      </ol>
+      <p class="history-note">關掉網頁或按「清除對比」就會清掉，完全不會影響你的成績紀錄。</p>
+    </div>
+    <div id="rival-results" hidden>
+      <p id="rival-banner" class="rival-banner"></p>
+      <div id="rival-summary-grid" class="stats-summary-grid"></div>
+      <div class="rival-controls">
+        <div class="stats-filter-group" role="group" aria-label="對比結果篩選">
+          <button type="button" class="rival-filter-btn selected" data-rival-filter="all" aria-pressed="true">全部共同譜面</button>
+          <button type="button" class="rival-filter-btn" data-rival-filter="ex_behind" aria-pressed="false">我分數落後</button>
+          <button type="button" class="rival-filter-btn" data-rival-filter="lamp_behind" aria-pressed="false">我燈號落後</button>
+          <button type="button" class="rival-filter-btn" data-rival-filter="leading" aria-pressed="false">我領先</button>
+          <button type="button" class="rival-filter-btn" data-rival-filter="unplayed" aria-pressed="false">朋友玩過但我還沒玩</button>
+        </div>
+        <label class="rival-lv-label">
+          <span>LV 篩選</span>
+          <select id="rival-lv-filter" aria-label="LV 篩選">
+            <option value="all">全部 LV</option>
+          </select>
+        </label>
+      </div>
+      <p class="history-scroll-hint">左右捲動可查看完整對比</p>
+      <div class="history-table-wrap">
+        <table id="rival-table" class="record-table rival-table" aria-labelledby="rival-title">
+          <thead>
+            <tr>
+              <th scope="col">歌曲</th>
+              <th scope="col">難度 / LV</th>
+              <th scope="col">我的燈號</th>
+              <th scope="col">朋友燈號</th>
+              <th scope="col">我的 EX</th>
+              <th scope="col">朋友 EX</th>
+              <th scope="col">分數差</th>
+            </tr>
+          </thead>
+          <tbody id="rival-rows"></tbody>
+        </table>
+      </div>
+      <div id="rival-unmatched" class="rival-unmatched"></div>
+    </div>
   </section>
 
   <section class="record-sheet" aria-labelledby="stats-source-title">
