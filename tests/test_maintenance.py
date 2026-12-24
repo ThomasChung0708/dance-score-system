@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -179,6 +180,210 @@ class CheckUpdateTests(unittest.TestCase):
         with opener.open(start, timeout=5) as response:
             self.assertEqual(response.read(), b'MZok')
             self.assertEqual(response.geturl(), good_target)
+
+    def test_api_rate_limit_falls_back_to_releases_latest_redirect(self):
+        for status_code in (403, 429):
+            with self.subTest(status_code=status_code):
+                exe_url = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe'
+                sha_url = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe.sha256'
+                redirect_headers = Message()
+                redirect_headers['Location'] = (
+                    'https://github.com/ThomasChung0708/dance-score-system/releases/tag/v9.0.0'
+                )
+                opener = routed_opener({
+                    maintenance.LATEST_RELEASE_API: HTTPError(
+                        maintenance.LATEST_RELEASE_API, status_code, 'Rate Limited', Message(), None,
+                    ),
+                    maintenance.RELEASES_URL: HTTPError(
+                        maintenance.RELEASES_URL, 302, 'Found', redirect_headers, None,
+                    ),
+                    sha_url: FakeResponse(
+                        b'',
+                        url='https://release-assets.githubusercontent.com/DanceScore.exe.sha256',
+                    ),
+                    exe_url: FakeResponse(
+                        b'',
+                        url='https://release-assets.githubusercontent.com/DanceScore.exe',
+                    ),
+                })
+                with patch.object(maintenance, 'can_self_update', return_value=True):
+                    result = maintenance.check_update('1.4.0', opener=opener)
+                self.assertEqual(result['latest'], '9.0.0')
+                self.assertTrue(result['newer'])
+                self.assertTrue(result['can_auto_update'])
+
+    def test_releases_latest_redirect_rejects_untrusted_host_and_bad_tag(self):
+        for bad_location in (
+            'https://evil.example/ThomasChung0708/dance-score-system/releases/tag/v9.0.0',
+            'http://github.com/ThomasChung0708/dance-score-system/releases/tag/v9.0.0',
+            'https://github.com.evil.example/ThomasChung0708/dance-score-system/releases/tag/v9.0.0',
+            'https://user:pass@github.com/ThomasChung0708/dance-score-system/releases/tag/v9.0.0',
+            'https://github.com:8443/ThomasChung0708/dance-score-system/releases/tag/v9.0.0',
+        ):
+            with self.subTest(bad_location=bad_location):
+                headers = Message()
+                headers['Location'] = bad_location
+                opener = routed_opener({
+                    maintenance.LATEST_RELEASE_API: HTTPError(
+                        maintenance.LATEST_RELEASE_API, 403, 'Forbidden', Message(), None,
+                    ),
+                    maintenance.RELEASES_URL: HTTPError(
+                        maintenance.RELEASES_URL, 302, 'Found', headers, None,
+                    ),
+                })
+                with self.assertRaises(LibraryError) as caught:
+                    maintenance.check_update('1.4.0', opener=opener)
+                self.assertEqual(caught.exception.status, 502)
+                self.assertIn('不受信任', str(caught.exception))
+
+        # Missing assets (404 on HEAD probe) disables auto-update cleanly without failing check_update
+        exe_url = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe'
+        sha_url = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe.sha256'
+        headers = Message()
+        headers['Location'] = 'https://github.com/ThomasChung0708/dance-score-system/releases/tag/v9.0.0'
+        opener = routed_opener({
+            maintenance.LATEST_RELEASE_API: HTTPError(
+                maintenance.LATEST_RELEASE_API, 403, 'Forbidden', Message(), None,
+            ),
+            maintenance.RELEASES_URL: HTTPError(
+                maintenance.RELEASES_URL, 302, 'Found', headers, None,
+            ),
+            sha_url: HTTPError(sha_url, 404, 'Not Found', Message(), None),
+            exe_url: FakeResponse(b'', url='https://release-assets.githubusercontent.com/DanceScore.exe'),
+        })
+        with patch.object(maintenance, 'can_self_update', return_value=True):
+            result = maintenance.check_update('1.4.0', opener=opener)
+        self.assertEqual(result['latest'], '9.0.0')
+        self.assertTrue(result['newer'])
+        self.assertFalse(result['can_auto_update'])
+
+    def test_ssl_error_falls_back_to_schannel_transport_for_check_update(self):
+        ssl_err = URLError(ssl.SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED]'))
+        calls: list[tuple[str, str, str]] = []
+
+        def fake_schannel(url, *, method, mode, timeout, max_bytes, follow_redirects, accept=None, out_path=None):
+            calls.append((url, method, mode))
+            if url == maintenance.LATEST_RELEASE_API:
+                raise maintenance._SchannelFetchError('http', status=403, detail='Rate limit')
+            if url == maintenance.RELEASES_URL:
+                return {
+                    'status': 302,
+                    'final_url': maintenance.RELEASES_URL,
+                    'location': 'https://github.com/ThomasChung0708/dance-score-system/releases/tag/v9.0.0',
+                    'content_length': 0,
+                    'bytes_written': 0,
+                    'body': b'',
+                }
+            return {
+                'status': 200,
+                'final_url': 'https://release-assets.githubusercontent.com/' + url.rsplit('/', 1)[-1],
+                'location': None,
+                'content_length': 100,
+                'bytes_written': 0,
+                'body': b'',
+            }
+
+        with patch.object(maintenance, 'can_self_update', return_value=True):
+            result = maintenance.check_update(
+                '1.4.0',
+                opener=fake_opener(ssl_err),
+                schannel_fetch=fake_schannel,
+            )
+        self.assertEqual(result['latest'], '9.0.0')
+        self.assertTrue(result['newer'])
+        self.assertTrue(result['can_auto_update'])
+        self.assertEqual(calls[0], (maintenance.LATEST_RELEASE_API, 'GET', 'api'))
+        self.assertEqual(calls[1], (maintenance.RELEASES_URL, 'HEAD', 'web'))
+
+    def test_distinct_plain_chinese_diagnostics_when_all_transports_fail(self):
+        cases = [
+            (
+                URLError(ssl.SSLCertVerificationError(1, 'certificate verify failed')),
+                '安全憑證驗證失敗',
+            ),
+            (
+                HTTPError(maintenance.LATEST_RELEASE_API, 403, 'Forbidden', Message(), None),
+                'GitHub 查詢次數暫時滿了',
+            ),
+            (
+                URLError(ConnectionResetError(10054, 'Connection reset by peer')),
+                '防毒軟體或 Windows 防火牆',
+            ),
+            (
+                URLError(TimeoutError('timed out')),
+                '逾時',
+            ),
+            (
+                URLError(socket.gaierror(11001, 'getaddrinfo failed')),
+                '找不到 GitHub 網址',
+            ),
+            (
+                HTTPError(maintenance.LATEST_RELEASE_API, 503, 'Service Unavailable', Message(), None),
+                'GitHub 網站暫時忙碌',
+            ),
+        ]
+        for error, expected_fragment in cases:
+            with self.subTest(expected_fragment=expected_fragment):
+                with self.assertRaises(LibraryError) as caught:
+                    maintenance.check_update('1.4.0', opener=fake_opener(error))
+                self.assertEqual(caught.exception.status, 502)
+                self.assertIn(expected_fragment, str(caught.exception))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell Schannel allowlist test')
+    def test_real_powershell_schannel_helper_rejects_untrusted_urls_offline(self):
+        import base64
+
+        encoded = base64.b64encode(
+            maintenance.SCHANNEL_FETCH_SCRIPT.encode('utf-16-le')
+        ).decode('ascii')
+        for bad_url, mode in (
+            ('http://github.com/ThomasChung0708/dance-score-system/releases/latest', 'web'),
+            ('https://evil.example/DanceScore.exe', 'download'),
+            ('https://github.com.evil.example/DanceScore.exe', 'download'),
+            ('https://user:pass@github.com/DanceScore.exe', 'download'),
+            ('https://github.com:8443/DanceScore.exe', 'download'),
+            ('https://127.0.0.1/DanceScore.exe', 'download'),
+            ('https://github.com/repos/a/b', 'api'),
+        ):
+            with self.subTest(bad_url=bad_url, mode=mode):
+                # 1. Python pre-check rejects before spawning PowerShell
+                with self.assertRaises(LibraryError) as caught:
+                    maintenance._win_schannel_fetch(bad_url, method='HEAD', mode=mode, timeout=5)
+                self.assertEqual(caught.exception.status, 502)
+                self.assertIn('不受信任', str(caught.exception))
+
+                # 2. PowerShell SCHANNEL_FETCH_SCRIPT itself also rejects before connecting
+                env = maintenance._clean_updater_env()
+                env.update({
+                    'DANCE_HTTP_URL': bad_url,
+                    'DANCE_HTTP_METHOD': 'HEAD',
+                    'DANCE_HTTP_HOST_MODE': mode,
+                    'DANCE_HTTP_TIMEOUT_MS': '5000',
+                    'DANCE_HTTP_MAX_BYTES': '0',
+                    'DANCE_HTTP_FOLLOW_REDIRECTS': '0',
+                    'DANCE_HTTP_OUT_FILE': '',
+                })
+                proc = subprocess.run(
+                    [
+                        str(maintenance._powershell_exe()),
+                        '-NoProfile',
+                        '-NonInteractive',
+                        '-EncodedCommand',
+                        encoded,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    env=env,
+                    timeout=20,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                payload = json.loads(proc.stdout.strip().splitlines()[-1])
+                self.assertFalse(payload['ok'])
+                self.assertEqual(payload['kind'], 'untrusted_redirect')
 
 
 class MaintenanceApiTests(unittest.TestCase):
@@ -419,6 +624,177 @@ class MaintenanceApiTests(unittest.TestCase):
         self.assertEqual(new_path.read_bytes(), payload)
         self.assertEqual(spawned, [(target_exe, new_path, self.server.server_port, self.path)])
         self.assertEqual(scheduled, [self.server])
+
+    def test_apply_update_falls_back_on_api_403_and_completes_verified_download(self):
+        exe_dir = self.base / 'app-403'
+        exe_dir.mkdir()
+        target_exe = exe_dir / 'DanceScore.exe'
+        target_exe.write_bytes(b'MZ_OLD')
+        payload = b'MZ' + (b'F' * 2048)
+        digest = hashlib.sha256(payload).hexdigest()
+        exe_url = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe'
+        sha_url = 'https://github.com/ThomasChung0708/dance-score-system/releases/download/v9.0.0/DanceScore.exe.sha256'
+        redirect_headers = Message()
+        redirect_headers['Location'] = (
+            'https://github.com/ThomasChung0708/dance-score-system/releases/tag/v9.0.0'
+        )
+        opener = routed_opener({
+            maintenance.LATEST_RELEASE_API: HTTPError(
+                maintenance.LATEST_RELEASE_API, 403, 'Rate limit exceeded', Message(), None,
+            ),
+            maintenance.RELEASES_URL: HTTPError(
+                maintenance.RELEASES_URL, 302, 'Found', redirect_headers, None,
+            ),
+            sha_url: FakeResponse(f'{digest}  DanceScore.exe\n'.encode('ascii'), url=sha_url),
+            exe_url: FakeResponse(
+                payload,
+                url='https://release-assets.githubusercontent.com/DanceScore.exe',
+                headers={'Content-Length': str(len(payload))},
+            ),
+        })
+        spawned = []
+        scheduled = []
+
+        with patch.object(maintenance, 'can_self_update', return_value=True):
+            result = maintenance.apply_update(
+                self.server,
+                current='1.4.0',
+                opener=opener,
+                exe_path=target_exe,
+                spawner=lambda *a, **kw: spawned.append((a, kw)),
+                shutdown_scheduler=lambda srv: scheduled.append(srv),
+                min_bytes=1024,
+            )
+        self.assertEqual(result['status'], 'restarting')
+        self.assertEqual(result['latest'], '9.0.0')
+        self.assertEqual(target_exe.with_name('DanceScore.exe.new').read_bytes(), payload)
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(scheduled, [self.server])
+
+    def test_apply_update_falls_back_to_schannel_on_ssl_error_and_rejects_untrusted_redirect(self):
+        exe_dir = self.base / 'app-schannel'
+        exe_dir.mkdir()
+        target_exe = exe_dir / 'DanceScore.exe'
+        target_exe.write_bytes(b'MZ_OLD')
+        payload = b'MZ' + (b'S' * 2048)
+        digest = hashlib.sha256(payload).hexdigest()
+        rel = release_payload('v9.0.0')
+        exe_url = rel['assets'][0]['browser_download_url']
+        sha_url = rel['assets'][1]['browser_download_url']
+        ssl_err = URLError(ssl.SSLCertVerificationError(1, 'certificate verify failed'))
+
+        def fake_schannel(url, *, method, mode, timeout, max_bytes, follow_redirects, accept=None, out_path=None):
+            if url == maintenance.LATEST_RELEASE_API:
+                return {
+                    'status': 200,
+                    'final_url': maintenance.LATEST_RELEASE_API,
+                    'location': None,
+                    'content_length': None,
+                    'bytes_written': 0,
+                    'body': json.dumps(rel).encode('utf-8'),
+                }
+            if url == sha_url:
+                return {
+                    'status': 200,
+                    'final_url': 'https://release-assets.githubusercontent.com/DanceScore.exe.sha256',
+                    'location': None,
+                    'content_length': None,
+                    'bytes_written': 0,
+                    'body': f'{digest}  DanceScore.exe\n'.encode('ascii'),
+                }
+            if url == exe_url:
+                assert out_path is not None
+                out_path.write_bytes(payload)
+                return {
+                    'status': 200,
+                    'final_url': 'https://release-assets.githubusercontent.com/DanceScore.exe',
+                    'location': None,
+                    'content_length': len(payload),
+                    'bytes_written': len(payload),
+                    'body': b'',
+                }
+            raise AssertionError(f'Unexpected Schannel URL: {url}')
+
+        spawned = []
+        scheduled = []
+        with patch.object(maintenance, 'can_self_update', return_value=True):
+            result = maintenance.apply_update(
+                self.server,
+                current='1.4.0',
+                opener=fake_opener(ssl_err),
+                exe_path=target_exe,
+                spawner=lambda *a, **kw: spawned.append((a, kw)),
+                shutdown_scheduler=lambda srv: scheduled.append(srv),
+                min_bytes=1024,
+                schannel_fetch=fake_schannel,
+            )
+        self.assertEqual(result['status'], 'restarting')
+        self.assertEqual(target_exe.with_name('DanceScore.exe.new').read_bytes(), payload)
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(scheduled, [self.server])
+
+        # Untrusted redirect returned by Schannel on exe download must fail closed and delete .download
+        target_exe.with_name('DanceScore.exe.new').unlink(missing_ok=True)
+        self.server._update_restarting = False
+
+        def evil_redirect_schannel(url, *, method, mode, timeout, max_bytes, follow_redirects, accept=None, out_path=None):
+            if url == exe_url:
+                assert out_path is not None
+                out_path.write_bytes(payload)
+                return {
+                    'status': 200,
+                    'final_url': 'https://evil.example/DanceScore.exe',
+                    'location': None,
+                    'content_length': len(payload),
+                    'bytes_written': len(payload),
+                    'body': b'',
+                }
+            return fake_schannel(
+                url,
+                method=method,
+                mode=mode,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                follow_redirects=follow_redirects,
+                accept=accept,
+                out_path=out_path,
+            )
+
+        with patch.object(maintenance, 'can_self_update', return_value=True), \
+                self.assertRaises(LibraryError) as caught:
+            maintenance.apply_update(
+                self.server,
+                current='1.4.0',
+                opener=fake_opener(ssl_err),
+                exe_path=target_exe,
+                min_bytes=1024,
+                schannel_fetch=evil_redirect_schannel,
+            )
+        self.assertEqual(caught.exception.status, 502)
+        self.assertIn('不受信任', str(caught.exception))
+        self.assertFalse(target_exe.with_name('DanceScore.exe.download').exists())
+
+    def test_browser_panel_shows_diagnostic_error_and_manual_download_fallback_link(self):
+        node, playwright = require_dom_runtime(self)
+        diagnostic = '安全憑證驗證失敗（可能是系統憑證尚未更新或電腦時間不準），請點下方連結直接用瀏覽器打開下載頁。'
+        with patch.object(maintenance, 'check_update', side_effect=LibraryError(diagnostic, 502)):
+            result = subprocess.run(
+                [
+                    node,
+                    str(Path(__file__).with_name('maintenance_dom.cjs')),
+                    str(playwright),
+                    self.url,
+                    __version__,
+                    maintenance.RELEASES_URL,
+                    'check-error',
+                    diagnostic,
+                ],
+                capture_output=True,
+                text=True,
+                encoding='utf8',
+                timeout=90,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_browser_panel_compacts_and_shows_update_banner(self):
         node, playwright = require_dom_runtime(self)
